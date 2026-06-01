@@ -174,7 +174,12 @@
     const DEFAULT_EMPLOYEES = [
       { id: '1', name: 'Ana Silva', username: 'ana.silva', role: 'Coordenadora de Reservas', email: '', createdAt: '15/05/2026', avatarColor: 'from-pink-500 to-rose-500', avatarChar: 'AS' },
       { id: '2', name: 'Carlos Souza', username: 'carlos.s', role: 'Analista Operacional', email: '', createdAt: '18/05/2026', avatarColor: 'from-blue-500 to-indigo-500', avatarChar: 'CS' },
-      { id: '3', name: 'Juliana Costa', username: 'juliana.c', role: 'Supervisora de Atendimento', email: '', createdAt: '19/05/2026', avatarColor: 'from-amber-500 to-orange-500', avatarChar: 'JC' }
+      { id: '3', name: 'Juliana Costa', username: 'juliana.c', role: 'Supervisora de Atendimento', email: '', createdAt: '19/05/2026', avatarColor: 'from-amber-500 to-orange-500', avatarChar: 'JC' },
+      { id: 'wellinton', name: 'Wellinton Luz', username: 'wellinton', password: '7842', role: 'Administrador', email: 'wellinton.luz@grupotbx.com.br', isAdmin: true, createdAt: '01/06/2026', avatarColor: 'from-emerald-500 to-teal-500', avatarChar: 'WL' }
+    ];
+
+    const REQUIRED_EMPLOYEES = [
+      { id: 'wellinton', name: 'Wellinton Luz', username: 'wellinton', password: '7842', role: 'Administrador', email: 'wellinton.luz@grupotbx.com.br', isAdmin: true, createdAt: '01/06/2026', avatarColor: 'from-emerald-500 to-teal-500', avatarChar: 'WL' }
     ];
 
     const DEFAULT_TEMPLATES = [
@@ -276,6 +281,48 @@
       localStorage.setItem('op_systemDay', state.systemDay);
       localStorage.setItem('op_activeTab', state.activeTab);
     }
+
+    function ensureRequiredEmployees() {
+      var changed = false;
+      REQUIRED_EMPLOYEES.forEach(function(requiredEmp) {
+        var requiredUsername = normalizeAccessKey(requiredEmp.username);
+        var requiredEmail = normalizeAccessKey(requiredEmp.email);
+        var existing = state.employees.find(function(emp) {
+          return emp.id === requiredEmp.id ||
+            normalizeAccessKey(emp.username) === requiredUsername ||
+            normalizeAccessKey(emp.email) === requiredEmail;
+        });
+
+        if (!existing) {
+          state.employees.push({ ...requiredEmp });
+          changed = true;
+          return;
+        }
+
+        var updates = {
+          name: existing.name || requiredEmp.name,
+          username: requiredEmp.username,
+          password: requiredEmp.password,
+          role: existing.role || requiredEmp.role,
+          email: requiredEmp.email,
+          isAdmin: existing.isAdmin === false ? false : requiredEmp.isAdmin,
+          createdAt: existing.createdAt || requiredEmp.createdAt,
+          avatarColor: existing.avatarColor || requiredEmp.avatarColor,
+          avatarChar: existing.avatarChar || requiredEmp.avatarChar
+        };
+
+        Object.keys(updates).forEach(function(key) {
+          if (existing[key] !== updates[key]) {
+            existing[key] = updates[key];
+            changed = true;
+          }
+        });
+      });
+
+      if (changed) saveState();
+    }
+
+    ensureRequiredEmployees();
 
     // --- NOTIFICAÇÃO TOAST ---
     function triggerToast(msg) {
