@@ -1,0 +1,2988 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Plataforma de Gestão Operacional</title>
+  
+  <!-- Tailwind CSS CDN para Estilização Moderna -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            slate: {
+              850: '#1e293b',
+              950: '#020617',
+            }
+          }
+        }
+      }
+    }
+  </script>
+
+  <style>
+    /* Estilos personalizados para barra de rolagem */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+    
+    /* Animação de pulsação suave para indicadores realtime */
+    @keyframes pulse-fast {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    .animate-pulse-fast {
+      animation: pulse-fast 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+
+    /* Estilos dedicados para impressão limpa do relatório */
+    @media print {
+      body {
+        background: white !important;
+        color: black !important;
+      }
+      header, aside, button, select, .no-print, .toast-alert {
+        display: none !important;
+      }
+      .print-container {
+        width: 100% !important;
+        max-width: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: white !important;
+        color: black !important;
+      }
+      .print-card {
+        border: 1px solid #cbd5e1 !important;
+        background: white !important;
+        color: black !important;
+        box-shadow: none !important;
+        border-radius: 0px !important;
+        padding: 12px !important;
+      }
+      .text-white {
+        color: black !important;
+      }
+      .text-slate-400, .text-slate-500 {
+        color: #475569 !important;
+      }
+    }
+  </style>
+  <!-- Firebase Auth SDK (compat, pinned) -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
+  <!-- Políticas de segurança adicionais (reforçadas pelo firebase.json em produção) -->
+  <meta http-equiv="X-Content-Type-Options" content="nosniff">
+  <meta http-equiv="Referrer-Policy" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=()">
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+
+  <!-- Div onde o script montará a Plataforma -->
+  <div id="root"></div>
+
+  <!-- Código da Aplicação nativo em Vanilla JS -->
+  <script>
+    // ==========================================
+    // CONFIGURAÇÃO DE SEGURANÇA — ALTERE ESTES 2 VALORES
+    // ==========================================
+    const FIREBASE_CONFIG = {
+      apiKey:            'AIzaSyAhelGZmnAdg8rYznKIkMOGZpu2V9eyx-U',
+      authDomain:        'controle-atividades-50130.firebaseapp.com',
+      projectId:         'controle-atividades-50130',
+      storageBucket:     'controle-atividades-50130.firebasestorage.app',
+      messagingSenderId: '191227567128',
+      appId:             '1:191227567128:web:0f8589d617d5a2fbf8f76d'
+    };
+    // Domínio corporativo obrigatório para todos os acessos
+    const ALLOWED_DOMAIN  = '@grupotbx.com.br';
+    // E-mails com papel de Administrador (painel admin completo)
+    const ADMIN_EMAILS    = ['murilo.barboza@grupotbx.com.br', 'wellinton.luz@grupotbx.com.br'];
+    // Logins internos com papel de Administrador
+    const ADMIN_USERNAMES = ['wellinton'];
+    const ADMIN_EMAIL_LOOKUP = ADMIN_EMAILS.map(function(email){ return String(email || '').trim().toLowerCase(); });
+    const ADMIN_USERNAME_LOOKUP = ADMIN_USERNAMES.map(function(username){ return String(username || '').trim().toLowerCase(); });
+
+    function normalizeAccessKey(value) {
+      return String(value || '').trim().toLowerCase();
+    }
+
+    function hasAdminAccess(emp) {
+      if (!emp) return false;
+      if (typeof emp.isAdmin === 'boolean') return emp.isAdmin;
+      if (typeof emp.isAdmin === 'string') {
+        var normalizedFlag = normalizeAccessKey(emp.isAdmin);
+        if (['true', '1', 'sim', 'admin', 'administrador'].indexOf(normalizedFlag) !== -1) return true;
+        if (['false', '0', 'nao', 'não', 'colaborador', 'employee'].indexOf(normalizedFlag) !== -1) return false;
+      }
+      if (emp.isAdmin !== undefined && emp.isAdmin !== null) return !!emp.isAdmin;
+      var empUsername = normalizeAccessKey(emp && emp.username);
+      var empEmail = normalizeAccessKey(emp && emp.email);
+      return !!(emp && emp.isAdmin) ||
+        ADMIN_USERNAME_LOOKUP.indexOf(empUsername) !== -1 ||
+        ADMIN_EMAIL_LOOKUP.indexOf(empEmail) !== -1;
+    }
+
+    function getAvatarChar(value) {
+      var parts = String(value || 'U').split(/[.\s@_-]+/).filter(Boolean);
+      return parts.map(function(part){ return part[0]; }).join('').slice(0, 2).toUpperCase() || 'U';
+    }
+
+    function setCurrentUserFromEmployee(emp, email) {
+      var loginEmail = normalizeAccessKey(email || emp.email);
+      var isAdmin = hasAdminAccess(emp);
+      state.currentUser = {
+        id: isAdmin ? 'admin' : emp.id,
+        name: emp.name,
+        email: loginEmail,
+        role: isAdmin ? 'admin' : 'employee',
+        username: emp.username,
+        avatarColor: emp.avatarColor,
+        avatarChar: emp.avatarChar || getAvatarChar(emp.name || emp.email)
+      };
+      if (isAdmin && (!state.activeTab || state.activeTab === 'myTasks')) {
+        state.activeTab = 'dashboard';
+      } else if (!isAdmin) {
+        state.activeTab = 'myTasks';
+      }
+      return isAdmin;
+    }
+
+    firebase.initializeApp(FIREBASE_CONFIG);
+    var fbAuth    = firebase.auth();
+    var gProvider = new firebase.auth.GoogleAuthProvider();
+    if (ALLOWED_DOMAIN && ALLOWED_DOMAIN.length > 1) {
+      gProvider.setCustomParameters({ hd: ALLOWED_DOMAIN.replace('@', '') });
+    }
+
+    // ==========================================
+    // CONFIGURAÇÕES E ESTADOS INICIAIS
+    // ==========================================
+    const DEFAULT_EMPLOYEES = [
+      { id: '1', name: 'Ana Silva', username: 'ana.silva', role: 'Coordenadora de Reservas', email: '', createdAt: '15/05/2026', avatarColor: 'from-pink-500 to-rose-500', avatarChar: 'AS' },
+      { id: '2', name: 'Carlos Souza', username: 'carlos.s', role: 'Analista Operacional', email: '', createdAt: '18/05/2026', avatarColor: 'from-blue-500 to-indigo-500', avatarChar: 'CS' },
+      { id: '3', name: 'Juliana Costa', username: 'juliana.c', role: 'Supervisora de Atendimento', email: '', createdAt: '19/05/2026', avatarColor: 'from-amber-500 to-orange-500', avatarChar: 'JC' }
+    ];
+
+    const DEFAULT_TEMPLATES = [
+      { id: 't1', title: 'Realizar inventário do Booking', description: 'Verificar todas as reservas pendentes na extranet do Booking, validar overbookings e atualizar disponibilidade no channel manager.', defaultEstTime: '01:30', priority: 'Alta' },
+      { id: 't2', title: 'Relatório Diário de Ocupação', description: 'Extrair o relatório de ocupação diária, preencher a planilha de controle interno e enviar ao grupo gerencial.', defaultEstTime: '00:45', priority: 'Média' },
+      { id: 't3', title: 'Auditoria de Recebimentos', description: 'Conciliar os pagamentos recebidos via cartão de crédito e PIX com as saídas registradas no sistema de caixa.', defaultEstTime: '02:00', priority: 'Alta' }
+    ];
+
+    const DEFAULT_TASKS = [
+      { id: 'tk1', title: 'Realizar inventário do Booking', description: 'Verificar todas as reservas pendentes na extranet do Booking, validar overbookings.', employeeId: '1', weekdays: ['Terça-feira', 'Sexta-feira'], priority: 'Alta', estTime: '01:30', status: 'Pendente', timeLogs: [], activeDuration: 0 },
+      { id: 'tk2', title: 'Relatório Diário de Ocupação', description: 'Extrair o relatório de ocupação diária, preencher a planilha.', employeeId: '2', weekdays: ['Terça-feira', 'Sexta-feira'], priority: 'Média', estTime: '00:45', status: 'Concluída', timeLogs: [{ type: 'start', timestamp: Date.now() - 3600000 }, { type: 'complete', timestamp: Date.now() - 1000000 }], activeDuration: 2600000 },
+      { id: 'tk3', title: 'Auditoria de Recebimentos', description: 'Conciliar os pagamentos recebidos via cartão de crédito e PIX.', employeeId: '3', weekdays: ['Quarta-feira'], priority: 'Alta', estTime: '02:00', status: 'Pendente', timeLogs: [], activeDuration: 0 }
+    ];
+
+    const DEFAULT_NOTIFICATIONS = [
+      { id: 'n1', message: 'Sistema de Monitoramento Ativo para o dia de hoje.', timestamp: Date.now() - 14400000, type: 'info' }
+    ];
+
+    const WEEKDAYS = ['Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado', 'Domingo'];
+    const PORTUGUESE_WEEKDAYS = ['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado'];
+
+    function getActualCurrentWeekday() {
+      const dayIndex = new Date().getDay();
+      return PORTUGUESE_WEEKDAYS[dayIndex];
+    }
+
+    // Estado da Aplicação
+    const state = {
+      employees: JSON.parse(localStorage.getItem('op_employees')) || DEFAULT_EMPLOYEES,
+      templates: JSON.parse(localStorage.getItem('op_templates')) || DEFAULT_TEMPLATES,
+      tasks: JSON.parse(localStorage.getItem('op_tasks')) || DEFAULT_TASKS,
+      shifts: JSON.parse(localStorage.getItem('op_shifts')) || [],
+      breaks: JSON.parse(localStorage.getItem('op_breaks')) || [],
+      activeBreak: JSON.parse(localStorage.getItem('op_active_break')) || null,
+      notifications: JSON.parse(localStorage.getItem('op_notifications')) || DEFAULT_NOTIFICATIONS,
+      currentUser: JSON.parse(localStorage.getItem('op_current_user')) || null,
+      systemDay: localStorage.getItem('op_systemDay') || getActualCurrentWeekday(),
+      activeTab: localStorage.getItem('op_activeTab') || 'dashboard',
+      
+      // Inicializações importantes para evitar undefined nos formulários de entrada
+      loginUsername: '',
+      loginPassword: '',
+      loginError: '',
+      
+      toastMessage: null,
+      showAddEmployeeModal: false,
+      editingEmployee: null,
+      showAddTemplateModal: false,
+      editingTemplate: null,
+      pausingTask: null,
+      pauseJustification: '',
+      cancellingTask: null,
+      cancelReason: '',
+      showExitWarningModal: false,
+      showEndShiftConfirm: false,
+      showEndShiftModal: false,
+      showBreakSelectionModal: false,
+      completingTaskId: null,
+      completionObservation: '',
+      endShiftJustifications: {},
+      reportEmployeeId: 'all',
+      daySelectionMode: 'single',
+      selectedWeekdays: [getActualCurrentWeekday()],
+      extraTaskDescription: '',
+      authLoading: true,       // true até onAuthStateChanged resolver
+      googleAuthedUser: null,  // usuário Google autenticado mas sem perfil selecionado ainda
+      selectedProfileId: null, // perfil selecionado aguardando senha
+
+      newEmployee: { name: '', role: '', username: '', password: '', email: '', isAdmin: false },
+      newTemplate: { title: '', description: '', defaultEstTime: '', priority: 'Média' },
+      
+      // Formulário de Atribuição
+      assignmentForm: {
+        title: '',
+        description: '',
+        employeeId: '',
+        weekday: getActualCurrentWeekday(),
+        priority: 'Média',
+        estTime: '',
+        selectedTemplateId: ''
+      }
+    };
+
+    // Auxiliar de verificação se o dia selecionado é realmente hoje
+    function isCurrentDayActive() {
+      return state.systemDay === getActualCurrentWeekday();
+    }
+
+    // Salvar Estados
+    function saveState() {
+      localStorage.setItem('op_employees', JSON.stringify(state.employees));
+      localStorage.setItem('op_templates', JSON.stringify(state.templates));
+      localStorage.setItem('op_tasks', JSON.stringify(state.tasks));
+      localStorage.setItem('op_shifts', JSON.stringify(state.shifts));
+      localStorage.setItem('op_breaks', JSON.stringify(state.breaks));
+      localStorage.setItem('op_active_break', JSON.stringify(state.activeBreak));
+      localStorage.setItem('op_notifications', JSON.stringify(state.notifications));
+      localStorage.setItem('op_current_user', JSON.stringify(state.currentUser));
+      localStorage.setItem('op_systemDay', state.systemDay);
+      localStorage.setItem('op_activeTab', state.activeTab);
+    }
+
+    // --- NOTIFICAÇÃO TOAST ---
+    function triggerToast(msg) {
+      state.toastMessage = msg;
+      render();
+      setTimeout(() => {
+        state.toastMessage = null;
+        render();
+      }, 3000);
+    }
+
+    function addNotification(message, type = 'info') {
+      const newNotif = {
+        id: 'n-' + Date.now(),
+        message,
+        timestamp: Date.now(),
+        type
+      };
+      state.notifications = [newNotif, ...state.notifications.slice(0, 49)];
+      saveState();
+    }
+
+    // --- CONTROLE DE TURNO OPERACIONAL ---
+    function getActiveShift() {
+      if (!state.currentUser || state.currentUser.role !== 'employee') return null;
+      return state.shifts.find(s => s.employeeId === state.currentUser.id && s.endedAt === null);
+    }
+
+    function hasEndedShiftToday() {
+      if (!state.currentUser || state.currentUser.role !== 'employee') return false;
+      const todayStr = new Date().toLocaleDateString('pt-BR');
+      return state.shifts.some(s => s.employeeId === state.currentUser.id && s.endedAt !== null && s.date === todayStr);
+    }
+
+    // Iniciar turno
+    function handleStartShift() {
+      if (!isCurrentDayActive()) {
+        triggerToast(`Você só pode iniciar turno operacional para o dia de hoje (${getActualCurrentWeekday()}).`);
+        return;
+      }
+      if (hasEndedShiftToday()) {
+        triggerToast('Você já encerrou o seu turno hoje. Retorno permitido apenas amanhã.');
+        return;
+      }
+      const newShift = {
+        employeeId: state.currentUser.id,
+        startedAt: Date.now(),
+        endedAt: null,
+        date: new Date().toLocaleDateString('pt-BR'),
+        endJustifications: {}
+      };
+      state.shifts.push(newShift);
+      saveState();
+      addNotification(`${state.currentUser.name} iniciou o turno de trabalho de hoje`, 'shift');
+      triggerToast('Turno operacional iniciado!');
+      render();
+    }
+
+    function openEndShiftCheck() {
+      if (!isCurrentDayActive()) {
+        triggerToast('Você só pode modificar o turno operacional no dia de hoje.');
+        return;
+      }
+      state.showEndShiftConfirm = true;
+      render();
+    }
+
+    function confirmEndShift() {
+      state.showEndShiftConfirm = false;
+      const myPendingTasks = state.tasks.filter(t => 
+        t.employeeId === state.currentUser.id && 
+        (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay) &&
+        t.status !== 'Concluída' && t.status !== 'Cancelada'
+      );
+
+      if (myPendingTasks.length > 0) {
+        state.endShiftJustifications = {};
+        myPendingTasks.forEach(t => {
+          state.endShiftJustifications[t.id] = '';
+        });
+        state.showEndShiftModal = true;
+      } else {
+        executeEndShift({});
+      }
+      render();
+    }
+
+    function executeEndShift(justifications) {
+      const now = Date.now();
+      state.shifts = state.shifts.map(s => {
+        if (s.employeeId === state.currentUser.id && s.endedAt === null) {
+          return { ...s, endedAt: now, endJustifications: justifications };
+        }
+        return s;
+      });
+
+      state.tasks = state.tasks.map(t => {
+        if (t.employeeId === state.currentUser.id && justifications[t.id] !== undefined) {
+          return { 
+            ...t, 
+            status: 'Cancelada', 
+            cancelReason: `Encerramento de turno: ${justifications[t.id]}`,
+            timeLogs: [...(t.timeLogs || []), { type: 'cancel', timestamp: now, reason: justifications[t.id] }]
+          };
+        }
+        return t;
+      });
+
+      addNotification(`${state.currentUser.name} encerrou o turno de trabalho justificando pendências`, 'shift');
+      state.showEndShiftModal = false;
+      saveState();
+      triggerToast('Turno encerrado. Informações salvas na plataforma.');
+      render();
+    }
+
+    // --- CONTROLE DE TAREFAS ---
+    function getActiveRunningTask() {
+      if (!state.currentUser || state.currentUser.role !== 'employee') return null;
+      return state.tasks.find(t => t.employeeId === state.currentUser.id && t.status === 'Em Andamento');
+    }
+
+    function handleStartTask(taskId) {
+      if (!isCurrentDayActive()) {
+        triggerToast('Não é permitido iniciar tarefas de outros dias.');
+        return;
+      }
+      if (getActiveRunningTask()) {
+        triggerToast('Você já possui uma tarefa ativa rodando.');
+        return;
+      }
+      if (state.activeBreak) {
+        triggerToast('Finalize o seu intervalo ativo para iniciar uma tarefa.');
+        return;
+      }
+      state.tasks = state.tasks.map(t => {
+        if (t.id === taskId) {
+          const now = Date.now();
+          return { ...t, status: 'Em Andamento', currentSessionStart: now, timeLogs: [...(t.timeLogs || []), { type: 'start', timestamp: now }] };
+        }
+        return t;
+      });
+      saveState();
+      const task = state.tasks.find(t => t.id === taskId);
+      addNotification(`${state.currentUser.name} iniciou a tarefa: "${task.title}"`, 'task');
+      triggerToast('Atividade Iniciada.');
+      render();
+    }
+
+    function handleConfirmPauseTask() {
+      if (!state.pauseJustification.trim()) {
+        triggerToast('Justificativa de pausa obrigatória.');
+        return;
+      }
+      state.tasks = state.tasks.map(t => {
+        if (t.id === state.pausingTask.id) {
+          const now = Date.now();
+          const lastSessionStart = t.currentSessionStart || now;
+          const sessionDuration = now - lastSessionStart;
+          return {
+            ...t,
+            status: 'Pausada',
+            currentSessionStart: null,
+            activeDuration: (t.activeDuration || 0) + sessionDuration,
+            timeLogs: [...(t.timeLogs || []), { type: 'pause', timestamp: now, reason: state.pauseJustification }]
+          };
+        }
+        return t;
+      });
+      addNotification(`${state.currentUser.name} pausou a tarefa "${state.pausingTask.title}". Justificativa: "${state.pauseJustification}"`, 'task');
+      state.pausingTask = null;
+      state.pauseJustification = '';
+      saveState();
+      triggerToast('Tarefa pausada.');
+      render();
+    }
+
+    function handleResumeTask(taskId) {
+      if (!isCurrentDayActive()) {
+        triggerToast('Não é permitido modificar tarefas de outros dias.');
+        return;
+      }
+      if (getActiveRunningTask()) {
+        triggerToast('Já existe uma atividade em andamento.');
+        return;
+      }
+      if (state.activeBreak) {
+        triggerToast('Finalize o seu intervalo ativo primeiro.');
+        return;
+      }
+      state.tasks = state.tasks.map(t => {
+        if (t.id === taskId) {
+          const now = Date.now();
+          return { ...t, status: 'Em Andamento', currentSessionStart: now, timeLogs: [...(t.timeLogs || []), { type: 'resume', timestamp: now }] };
+        }
+        return t;
+      });
+      saveState();
+      const task = state.tasks.find(t => t.id === taskId);
+      addNotification(`${state.currentUser.name} retomou a tarefa: "${task.title}"`, 'task');
+      triggerToast('Execução retomada.');
+      render();
+    }
+
+    // Chamada inicializada pelo Modal de Observação
+    function handleCompleteTask(taskId, observation = '') {
+      state.tasks = state.tasks.map(t => {
+        if (t.id === taskId) {
+          const now = Date.now();
+          const sessionDuration = t.currentSessionStart ? (now - t.currentSessionStart) : 0;
+          return {
+            ...t,
+            status: 'Concluída',
+            currentSessionStart: null,
+            observation: observation,
+            activeDuration: (t.activeDuration || 0) + sessionDuration,
+            timeLogs: [...(t.timeLogs || []), { type: 'complete', timestamp: now, observation: observation }]
+          };
+        }
+        return t;
+      });
+      saveState();
+      const task = state.tasks.find(t => t.id === taskId);
+      const obsMsg = observation ? ` Observação: "${observation}"` : '';
+      addNotification(`${state.currentUser.name} concluiu com sucesso a tarefa: "${task.title}".${obsMsg}`, 'task');
+      triggerToast('Atividade concluída com sucesso!');
+      render();
+    }
+
+    function handleConfirmCancelTask() {
+      if (!state.cancelReason.trim()) {
+        triggerToast('Motivo de cancelamento obrigatório.');
+        return;
+      }
+      state.tasks = state.tasks.map(t => {
+        if (t.id === state.cancellingTask.id) {
+          const now = Date.now();
+          const sessionDuration = t.currentSessionStart ? (now - t.currentSessionStart) : 0;
+          return {
+            ...t,
+            status: 'Cancelada',
+            currentSessionStart: null,
+            cancelReason: state.cancelReason,
+            activeDuration: (t.activeDuration || 0) + sessionDuration,
+            timeLogs: [...(t.timeLogs || []), { type: 'cancel', timestamp: now, reason: state.cancelReason }]
+          };
+        }
+        return t;
+      });
+      addNotification(`${state.currentUser.name} cancelou a tarefa "${state.cancellingTask.title}". Motivo: "${state.cancelReason}"`, 'task');
+      state.cancellingTask = null;
+      state.cancelReason = '';
+      saveState();
+      triggerToast('Tarefa cancelada.');
+      render();
+    }
+
+    // --- CONTROLE DE INTERVALOS (BREAKS) ---
+    window.openBreakSelectionModal = function() {
+      if (!getActiveShift()) {
+        triggerToast('Inicie o turno operacional para poder registrar intervalos.');
+        return;
+      }
+      if (!isCurrentDayActive()) {
+        triggerToast(`Só é possível registrar intervalos no dia de hoje (${getActualCurrentWeekday()}).`);
+        return;
+      }
+      state.showBreakSelectionModal = true;
+      render();
+    };
+
+    window.handleStartBreak = function(breakType) {
+      state.activeBreak = {
+        employeeId: state.currentUser.id,
+        type: breakType,
+        startedAt: Date.now()
+      };
+      state.showBreakSelectionModal = false;
+      addNotification(`Colaborador ${state.currentUser.name} iniciou o intervalo: ${breakType}`, 'employee');
+      triggerToast(`Intervalo de ${breakType} iniciado!`);
+      saveState();
+      render();
+    };
+
+    window.handleEndBreak = function() {
+      if (!state.activeBreak) return;
+      const finishedBreak = {
+        id: 'break-' + Date.now(),
+        employeeId: state.currentUser.id,
+        type: state.activeBreak.type,
+        startedAt: state.activeBreak.startedAt,
+        endedAt: Date.now(),
+        date: new Date().toLocaleDateString('pt-BR')
+      };
+      state.breaks = state.breaks || [];
+      state.breaks.push(finishedBreak);
+      addNotification(`Colaborador ${state.currentUser.name} finalizou o intervalo de ${state.activeBreak.type}`, 'employee');
+      triggerToast(`Intervalo de ${state.activeBreak.type} finalizado!`);
+      state.activeBreak = null;
+      saveState();
+      render();
+    };
+
+    // --- AUXILIARES DE CÁLCULO DE TEMPO ---
+    function getTaskCurrentDuration(task) {
+      let duration = task.activeDuration || 0;
+      if (task.status === 'Em Andamento' && task.currentSessionStart) {
+        duration += (Date.now() - task.currentSessionStart);
+      }
+      return duration;
+    }
+
+    function getEmployeeShiftDurations(empId, targetDate = new Date().toLocaleDateString('pt-BR')) {
+      const empShift = state.shifts.find(s => s.employeeId === empId && s.date === targetDate);
+      if (!empShift) return { totalShift: 0, worked: 0, paused: 0, idle: 0, breaks: 0, isActive: false, ended: false };
+
+      const shiftStart = empShift.startedAt;
+      const totalShift = (empShift.endedAt || Date.now()) - shiftStart;
+      const empTasks = state.tasks.filter(t => t.employeeId === empId && (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay));
+
+      // Calcula worked e paused SOMENTE a partir dos timeLogs desta sessão de turno
+      // (evita acumular duração de semanas anteriores via activeDuration)
+      let worked = 0;
+      let paused = 0;
+      empTasks.forEach(t => {
+        const logs = (t.timeLogs || []).filter(log => log.timestamp >= shiftStart);
+        logs.forEach((log, idx) => {
+          const nextLog = logs[idx + 1];
+          if (log.type === 'start' || log.type === 'resume') {
+            const end = nextLog ? nextLog.timestamp : (t.status === 'Em Andamento' ? Date.now() : log.timestamp);
+            worked += Math.max(0, end - log.timestamp);
+          } else if (log.type === 'pause') {
+            const end = nextLog ? nextLog.timestamp : (t.status === 'Pausado' ? Date.now() : log.timestamp);
+            paused += Math.max(0, end - log.timestamp);
+          }
+        });
+      });
+
+      // Cálculo dos intervalos finalizados
+      let breakTime = 0;
+      const empBreaks = (state.breaks || []).filter(b => b.employeeId === empId && b.date === targetDate);
+      empBreaks.forEach(b => {
+        const end = b.endedAt || Date.now();
+        breakTime += (end - b.startedAt);
+      });
+
+      // Cálculo do intervalo ativo — usa employeeId para funcionar tanto na aba do colaborador quanto na do admin
+      if (state.activeBreak && state.activeBreak.employeeId === empId) {
+        breakTime += (Date.now() - state.activeBreak.startedAt);
+      }
+
+      // Ociosidade é calculada deduzindo trabalho, pausas de tarefas e intervalos
+      const idle = Math.max(0, totalShift - worked - paused - breakTime);
+
+      return { totalShift, worked, paused, idle, breaks: breakTime, isActive: empShift.endedAt === null, ended: empShift.endedAt !== null };
+    }
+
+    // Retorna o timestamp de início da sessão de ociosidade ATUAL do colaborador logado.
+    // Reseta ao iniciar uma tarefa; recomeça do zero ao concluir/pausar/cancelar ou encerrar intervalo.
+    function getCurrentIdleSessionStart() {
+      if (!state.currentUser || state.currentUser.role !== 'employee') return null;
+      const activeShift = getActiveShift();
+      if (!activeShift) return null;
+      if (state.activeBreak) return null;        // em intervalo → não é ociosidade
+      if (getActiveRunningTask()) return null;   // trabalhando → não é ociosidade
+
+      // Ponto de referência inicial: início do turno
+      let idleStart = activeShift.startedAt;
+
+      // Verifica o evento mais recente de fim de atividade (pause, complete, cancel)
+      const empTasks = state.tasks.filter(t =>
+        t.employeeId === state.currentUser.id &&
+        (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay)
+      );
+      empTasks.forEach(task => {
+        (task.timeLogs || []).forEach(log => {
+          if (['pause', 'complete', 'cancel'].includes(log.type) && log.timestamp > idleStart) {
+            idleStart = log.timestamp;
+          }
+        });
+      });
+
+      // Verifica o fim de intervalo mais recente
+      const todayStr = new Date().toLocaleDateString('pt-BR');
+      (state.breaks || [])
+        .filter(b => b.employeeId === state.currentUser.id && b.date === todayStr && b.endedAt)
+        .forEach(b => {
+          if (b.endedAt > idleStart) idleStart = b.endedAt;
+        });
+
+      return idleStart;
+    }
+
+    function formatDurationHMS(ms) {
+      if (!ms || isNaN(ms)) return '00:00:00';
+      const totalSecs = Math.floor(ms / 1000);
+      const hrs = Math.floor(totalSecs / 3600);
+      const mins = Math.floor((totalSecs % 3600) / 60);
+      const secs = totalSecs % 60;
+      return [
+        hrs.toString().padStart(2, '0'),
+        mins.toString().padStart(2, '0'),
+        secs.toString().padStart(2, '0')
+      ].join(':');
+    }
+
+    function formatTaskDays(task) {
+      const list = task.weekdays || [task.weekday];
+      if (list.length === 7) return 'Todos os dias';
+      if (list.length === 1) return list[0];
+      return list.map(day => day.split('-')[0].substring(0, 3)).join(', ');
+    }
+
+    // --- LINHA DO TEMPO CRONOLÓGICA ---
+    function generateTimeline(empId) {
+      const todayStr = new Date().toLocaleDateString('pt-BR');
+      const empShift = state.shifts.find(s => s.employeeId === empId && s.date === todayStr);
+      if (!empShift) return [];
+
+      const events = [];
+      events.push({ time: empShift.startedAt, type: 'shift_start', title: 'Turno Iniciado', description: 'O colaborador iniciou sua jornada diária e ficou disponível na plataforma.' });
+
+      if (empShift.endedAt) {
+        events.push({ time: empShift.endedAt, type: 'shift_end', title: 'Turno Encerrado', description: 'O colaborador finalizou as atividades do dia e desconectou o turno.' });
+      }
+
+      // Adicionar Eventos de Intervalos
+      const empBreaks = (state.breaks || []).filter(b => b.employeeId === empId && b.date === todayStr);
+      empBreaks.forEach(b => {
+        events.push({ time: b.startedAt, type: 'break_start', title: `Iniciou Intervalo: ${b.type}`, description: `Colaborador pausou para descanso regulamentar.` });
+        if (b.endedAt) {
+          events.push({ time: b.endedAt, type: 'break_end', title: `Finalizou Intervalo: ${b.type}`, description: `Colaborador retornou do período de intervalo.` });
+        }
+      });
+
+      if (state.activeBreak && state.activeBreak.employeeId === empId) {
+        events.push({ time: state.activeBreak.startedAt, type: 'break_start', title: `Iniciou Intervalo: ${state.activeBreak.type}`, description: `Colaborador está atualmente em descanso.` });
+      }
+
+      const empTasks = state.tasks.filter(t => t.employeeId === empId && (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay));
+
+      empTasks.forEach(task => {
+        if (task.timeLogs) {
+          task.timeLogs.forEach(log => {
+            let title = '';
+            let type = '';
+            let description = '';
+
+            if (log.type === 'start') { title = `Iniciou: ${task.title}`; type = 'work_start'; description = 'Início da execução da atividade.'; }
+            else if (log.type === 'pause') { title = `Pausou: ${task.title}`; type = 'work_pause'; description = `Atividade suspensa temporariamente. Motivo: "${log.reason}"`; }
+            else if (log.type === 'resume') { title = `Retomou: ${task.title}`; type = 'work_resume'; description = 'Colaborador retomou a execução da atividade.'; }
+            else if (log.type === 'complete') { 
+              title = `Concluiu: ${task.title}`; 
+              type = 'work_complete'; 
+              description = 'Atividade concluída com sucesso.' + (log.observation ? ` Observação adicionada: "${log.observation}"` : ''); 
+            }
+            else if (log.type === 'cancel') { title = `Cancelou: ${task.title}`; type = 'work_cancel'; description = `Atividade finalizada alternativamente. Motivo: "${log.reason}"`; }
+
+            events.push({ time: log.timestamp || Date.now(), type, title, description, taskId: task.id });
+          });
+        }
+      });
+
+      events.sort((a, b) => a.time - b.time);
+
+      const timelineWithGaps = [];
+      let lastActiveTime = null;
+      let isWorking = false;
+      let isPaused = false;
+      let isOnBreak = false;
+
+      for (let i = 0; i < events.length; i++) {
+        const current = events[i];
+        if (i === 0) {
+          timelineWithGaps.push(current);
+          lastActiveTime = current.time;
+          continue;
+        }
+
+        const gap = current.time - lastActiveTime;
+        if (gap > 1000) { 
+          if (!isWorking && !isPaused && !isOnBreak) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: current.time, type: 'idle_gap', title: 'Período Ocioso', description: `Intervalo de ociosidade detectado (${formatDurationHMS(gap)}).` });
+          } else if (isOnBreak) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: current.time, type: 'break_gap', title: 'Período em Intervalo', description: `Colaborador ausente em intervalo registrado (${formatDurationHMS(gap)}).` });
+          } else if (isPaused) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: current.time, type: 'pause_gap', title: 'Pausa Operacional', description: `Intervalo de pausa sob justificativa (${formatDurationHMS(gap)}).` });
+          } else if (isWorking) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: current.time, type: 'work_gap', title: 'Trabalho Produtivo', description: `Colaborador focado no desenvolvimento da atividade (${formatDurationHMS(gap)}).` });
+          }
+        }
+
+        timelineWithGaps.push(current);
+        lastActiveTime = current.time;
+
+        if (current.type === 'work_start' || current.type === 'work_resume') { isWorking = true; isPaused = false; isOnBreak = false; }
+        else if (current.type === 'work_pause') { isWorking = false; isPaused = true; isOnBreak = false; }
+        else if (current.type === 'break_start') { isWorking = false; isPaused = false; isOnBreak = true; }
+        else if (current.type === 'break_end') { isWorking = false; isPaused = false; isOnBreak = false; }
+        else if (current.type === 'work_complete' || current.type === 'work_cancel') { isWorking = false; isPaused = false; isOnBreak = false; }
+        else if (current.type === 'shift_end') { isWorking = false; isPaused = false; isOnBreak = false; }
+      }
+
+      if (!empShift.endedAt && lastActiveTime) {
+        const gap = Date.now() - lastActiveTime;
+        if (gap > 1000) {
+          if (!isWorking && !isPaused && !isOnBreak) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: Date.now(), type: 'idle_gap', title: 'Período Ocioso Atual', description: `Colaborador disponível aguardando demanda (${formatDurationHMS(gap)}).` });
+          } else if (isOnBreak) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: Date.now(), type: 'break_gap', title: 'Intervalo Ativo', description: `Pausa programada em andamento (${formatDurationHMS(gap)}).` });
+          } else if (isPaused) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: Date.now(), type: 'pause_gap', title: 'Pausa Ativa Corrente', description: `Atividade sob pausa temporária (${formatDurationHMS(gap)}).` });
+          } else if (isWorking) {
+            timelineWithGaps.push({ time: lastActiveTime, endTime: Date.now(), type: 'work_gap', title: 'Trabalho Ativo Corrente', description: `Produzindo em tempo real na tarefa ativa (${formatDurationHMS(gap)}).` });
+          }
+        }
+      }
+
+      return timelineWithGaps;
+    }
+
+    // --- RENDERIZADOR EXCLUSIVO DOS CRONÔMETROS REALTIME ---
+    function updateRealtimeElements() {
+      // 1. Cronômetro da Tela de Foco do Colaborador (Tarefa)
+      const activeRunningTask = getActiveRunningTask();
+      if (activeRunningTask) {
+        const clockEl = document.getElementById('active-task-clock');
+        if (clockEl) {
+          clockEl.innerText = formatDurationHMS(getTaskCurrentDuration(activeRunningTask));
+        }
+      }
+
+      // 1b. Cronômetro da Tela de Foco do Colaborador (Intervalo)
+      if (state.activeBreak) {
+        const breakClockEl = document.getElementById('active-break-clock');
+        if (breakClockEl) {
+          breakClockEl.innerText = formatDurationHMS(Date.now() - state.activeBreak.startedAt);
+        }
+      }
+
+      // 2. Cronômetros Realtime do Painel Admin (se visíveis)
+      if (state.currentUser && state.currentUser.role === 'admin' && state.activeTab === 'dashboard') {
+        state.employees.forEach(emp => {
+          const stats = getEmployeeShiftDurations(emp.id);
+          const runningTask = state.tasks.find(t => t.employeeId === emp.id && t.status === 'Em Andamento');
+          
+          // Atualiza cronômetro da atividade individual de cada colaborador
+          if (runningTask) {
+            const empTaskClockEl = document.getElementById(`running-task-clock-${emp.id}`);
+            if (empTaskClockEl) {
+              empTaskClockEl.innerText = formatDurationHMS(getTaskCurrentDuration(runningTask));
+            }
+          }
+          
+          // Atualiza acumuladores de rodapé de cada card
+          const workedEl = document.getElementById(`stats-worked-${emp.id}`);
+          if (workedEl) workedEl.innerText = formatDurationHMS(stats.worked);
+
+          const pausedEl = document.getElementById(`stats-paused-${emp.id}`);
+          if (pausedEl) pausedEl.innerText = formatDurationHMS(stats.paused + stats.breaks); // Agrupa pausas + intervalos para admin
+
+          const idleEl = document.getElementById(`stats-idle-${emp.id}`);
+          if (idleEl) idleEl.innerText = formatDurationHMS(stats.idle);
+        });
+      }
+
+      // 3. Alerta Dinâmico de Tempo Ocioso para o Colaborador Logado (Superior a 1 minuto)
+      // Exibe o tempo da sessão de ociosidade ATUAL (zera ao iniciar uma tarefa; recomeça ao finalizar)
+      if (state.currentUser && state.currentUser.role === 'employee') {
+        const runningTask = getActiveRunningTask();
+        const activeBreak = state.activeBreak;
+        const alertEl = document.getElementById('operator-idle-alert');
+        const clockEl = document.getElementById('operator-idle-clock');
+        const hasActiveShift = getActiveShift();
+
+        const idleSessionStart = getCurrentIdleSessionStart();
+        const currentIdleMs = idleSessionStart ? (Date.now() - idleSessionStart) : 0;
+
+        if (hasActiveShift && !runningTask && !activeBreak && currentIdleMs > 60000) {
+          if (alertEl) alertEl.classList.remove('hidden');
+          if (clockEl) clockEl.innerText = formatDurationHMS(currentIdleMs);
+        } else {
+          if (alertEl) alertEl.classList.add('hidden');
+        }
+      }
+    }
+
+    setInterval(() => {
+      updateRealtimeElements();
+    }, 1000);
+
+    // Sincronização entre abas: relê o estado compartilhado do localStorage
+    // sempre que outra aba escrever (ex: colaborador inicia tarefa → admin vê)
+    window.addEventListener('storage', (e) => {
+      const sharedKeys = [
+        'op_employees', 'op_templates', 'op_tasks',
+        'op_shifts', 'op_breaks', 'op_active_break', 'op_notifications'
+      ];
+      if (!sharedKeys.includes(e.key)) return;
+      // Recarrega apenas os campos compartilhados, preservando currentUser e activeTab desta aba
+      const savedCurrentUser = state.currentUser;
+      const savedActiveTab   = state.activeTab;
+      const savedLoginError  = state.loginError;
+      state.employees     = JSON.parse(localStorage.getItem('op_employees'))     || state.employees;
+      state.templates     = JSON.parse(localStorage.getItem('op_templates'))     || state.templates;
+      state.tasks         = JSON.parse(localStorage.getItem('op_tasks'))         || state.tasks;
+      state.shifts        = JSON.parse(localStorage.getItem('op_shifts'))        || state.shifts;
+      state.breaks        = JSON.parse(localStorage.getItem('op_breaks'))        || state.breaks;
+      state.activeBreak   = JSON.parse(localStorage.getItem('op_active_break'));
+      state.notifications = JSON.parse(localStorage.getItem('op_notifications')) || state.notifications;
+      state.currentUser   = savedCurrentUser;
+      state.activeTab     = savedActiveTab;
+      state.loginError    = savedLoginError;
+      render();
+    });
+
+    // ==========================================
+    // INTERFACE DE RENDERIZAÇÃO (MAIN ENGINE)
+    // ==========================================
+    function render() {
+      const root = document.getElementById('root');
+
+      // Tela de carregamento enquanto Firebase resolve a sessão
+      if (state.authLoading) {
+        root.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center bg-slate-900">
+            <div class="flex flex-col items-center gap-4">
+              <div class="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+              <p class="text-slate-400 text-sm">Verificando sessão...</p>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // Se não logado: Tela de Login
+      if (!state.currentUser && !state.googleAuthedUser) {
+        root.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4">
+            <div class="max-w-md w-full bg-slate-950 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-8 relative overflow-hidden">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500"></div>
+              <div class="text-center">
+                <div class="mx-auto h-12 w-12 bg-indigo-500/10 rounded-2xl flex items-center justify-center border border-indigo-500/20 mb-4">
+                  <svg class="w-6 h-6 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                </div>
+                <h2 class="text-2xl font-bold tracking-tight text-white">Plataforma de Gestão</h2>
+                <p class="text-sm text-slate-400 mt-2">Portal de controle operacional e produtividade</p>
+              </div>
+
+              ${state.loginError ? `
+                <div class="bg-red-950/40 border border-red-800 text-red-300 px-4 py-3 rounded-xl text-sm text-center">
+                  ${state.loginError}
+                </div>
+              ` : ''}
+
+              <div class="space-y-4 pt-2">
+                <button
+                  onclick="handleGoogleLogin()"
+                  class="w-full flex items-center justify-center gap-3 bg-white hover:bg-slate-50 text-slate-800 font-semibold py-3.5 px-4 rounded-xl transition-all duration-200 shadow-lg border border-slate-200"
+                >
+                  <svg class="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+                  </svg>
+                  Entrar com Google Corporativo
+                </button>
+                <p class="text-center text-xs text-slate-500">Acesso restrito a contas do domínio corporativo</p>
+              </div>
+
+            </div>
+          </div>
+        `;
+        return;
+      }
+      // Tela de login do sistema (após Google auth)
+      if (!state.currentUser && state.googleAuthedUser) {
+        const gUser = state.googleAuthedUser;
+        const initials = (gUser.displayName || gUser.email || '').split(' ').map(function(n){ return n[0]; }).join('').slice(0,2).toUpperCase() || 'U';
+        root.innerHTML = `
+          <div class="min-h-screen flex items-center justify-center p-4 bg-slate-900">
+            <div class="max-w-sm w-full bg-slate-950 border border-slate-800 rounded-3xl p-8 shadow-2xl space-y-6 relative overflow-hidden">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500"></div>
+
+              <div class="flex items-center gap-3 pb-4 border-b border-slate-800">
+                <div class="w-9 h-9 rounded-full bg-emerald-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">${initials}</div>
+                <div class="min-w-0">
+                  <p class="text-xs text-emerald-400 font-semibold">Google verificado</p>
+                  <p class="text-xs text-slate-400 truncate">${gUser.email || ''}</p>
+                </div>
+              </div>
+
+              <div>
+                <h2 class="text-lg font-bold text-white">Acesso ao sistema</h2>
+                <p class="text-xs text-slate-400 mt-1">Use seu usuário e senha cadastrados na plataforma</p>
+              </div>
+
+              ${state.loginError ? `
+                <div class="bg-red-950/40 border border-red-800 text-red-300 px-4 py-3 rounded-xl text-sm text-center">
+                  ${state.loginError}
+                </div>
+              ` : ''}
+
+              <form onsubmit="handleSystemLogin(event)" class="space-y-3">
+                <input
+                  id="sys-username"
+                  type="text"
+                  placeholder="Usuário (ex: ana.silva)"
+                  autocomplete="username"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+                <input
+                  id="sys-password"
+                  type="password"
+                  placeholder="Senha"
+                  autocomplete="current-password"
+                  class="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+                <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-3 rounded-xl transition-all mt-2">
+                  Entrar
+                </button>
+              </form>
+
+              <button onclick="handleGoogleLogout()" class="w-full text-xs text-slate-500 hover:text-slate-300 transition-colors pt-1">
+                Sair e usar outra conta Google
+              </button>
+            </div>
+          </div>
+        `;
+        return;
+      }
+      const todayTasks = state.tasks.filter(t => t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay);
+      const completed = todayTasks.filter(t => t.status === 'Concluída').length;
+      const pending = todayTasks.filter(t => t.status === 'Pendente').length;
+      const unassigned = todayTasks.filter(t => !t.employeeId).length;
+      const completionRate = todayTasks.length > 0 ? Math.round((completed / todayTasks.length) * 100) : 0;
+
+      // Ranking de Produtividade
+      const rankingList = state.employees.map(emp => {
+        const empTasks = state.tasks.filter(t => t.employeeId === emp.id);
+        const completedCount = empTasks.filter(t => t.status === 'Concluída').length;
+        const totalDuration = empTasks.reduce((acc, t) => acc + getTaskCurrentDuration(t), 0);
+        return { ...emp, completed: completedCount, totalDuration, efficiencyScore: completedCount * 10 + Math.floor(totalDuration / 600000) };
+      }).sort((a, b) => b.efficiencyScore - a.efficiencyScore);
+
+      const activeRunningTask = getActiveRunningTask();
+
+      // RENDERIZAÇÃO DA PLATAFORMA GERAL
+      root.innerHTML = `
+        <div class="min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans antialiased selection:bg-indigo-500 selection:text-white print:bg-white print:text-black">
+          
+          <!-- TOAST ALERTA -->
+          ${state.toastMessage ? `
+            <div class="fixed bottom-6 right-6 z-50 bg-indigo-600 text-white px-6 py-4 rounded-xl shadow-2xl border border-indigo-400 flex items-center space-x-3 animate-bounce toast-alert">
+              <span class="font-medium text-sm md:text-base">${state.toastMessage}</span>
+            </div>
+          ` : ''}
+
+          <!-- CABEÇALHO -->
+          <header class="bg-slate-950/70 backdrop-blur-md border-b border-slate-800 sticky top-0 z-40 transition-all no-print">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+              <div class="flex items-center space-x-3">
+                <div class="h-10 w-10 bg-gradient-to-tr from-indigo-600 to-purple-600 rounded-xl flex items-center justify-center shadow-lg shadow-indigo-500/20">
+                  <svg class="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                  </svg>
+                </div>
+                <div>
+                  <h1 class="text-lg font-bold tracking-tight bg-gradient-to-r from-white via-slate-200 to-indigo-400 bg-clip-text text-transparent">
+                    Portal Operacional <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 ml-1">PORTAL</span>
+                  </h1>
+                </div>
+              </div>
+
+              <!-- SELETOR DE DIA OPERACIONAL -->
+              <div class="flex items-center space-x-2 sm:space-x-4">
+                <div class="hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-lg px-3 py-1.5 space-x-2">
+                  <span class="text-xs text-slate-400 font-medium">Dia da Escala:</span>
+                  <select
+                    id="system-day-select"
+                    onchange="handleDayChange(this.value)"
+                    class="bg-transparent text-xs font-semibold text-indigo-400 focus:outline-none cursor-pointer"
+                  >
+                    ${WEEKDAYS.map(day => `<option value="${day}" class="bg-slate-900 text-slate-200" ${state.systemDay === day ? 'selected' : ''}>${day} ${getActualCurrentWeekday() === day ? '(Hoje)' : ''}</option>`).join('')}
+                  </select>
+                </div>
+
+                <div class="flex items-center space-x-2 bg-slate-900/60 pl-2 pr-3 py-1 rounded-full border border-slate-800">
+                  <div class="h-8 w-8 rounded-full bg-gradient-to-br ${state.currentUser.avatarColor} flex items-center justify-center text-xs font-bold text-white">
+                    ${state.currentUser.avatarChar}
+                  </div>
+                  <div class="text-left hidden sm:block font-sans">
+                    <p class="text-xs font-semibold leading-3">${state.currentUser.name}</p>
+                    <span class="text-[10px] text-indigo-400 font-medium capitalize">${state.currentUser.role === 'admin' ? 'Administrador' : 'Colaborador'}</span>
+                  </div>
+                  
+                  <button 
+                    onclick="handleExitTrigger()"
+                    class="p-1 hover:text-red-400 text-slate-400 transition-colors rounded-full hover:bg-slate-800 ml-1"
+                    title="Sair"
+                  >
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <!-- TELA DE BLOQUEIO DO COLABORADOR - EXECUTANDO ATIVIDADE (FREEZE SCREEN) -->
+          ${state.currentUser.role === 'employee' && activeRunningTask ? `
+            <div class="fixed inset-0 bg-slate-950/95 backdrop-blur-md z-50 flex flex-col items-center justify-center p-6 text-center select-none">
+              <div class="max-w-2xl w-full space-y-8 bg-slate-900 border border-slate-850 p-8 rounded-3xl shadow-2xl relative overflow-hidden">
+                <div class="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500 animate-pulse"></div>
+                
+                <div class="space-y-2">
+                  <span class="text-[10px] uppercase font-bold tracking-widest text-blue-400 animate-pulse-fast bg-blue-500/10 px-3 py-1 rounded-full">
+                    Executando Tarefa • Foco Total Ativo
+                  </span>
+                  <h2 class="text-3xl font-black text-white">${activeRunningTask.title}</h2>
+                  <p class="text-sm text-slate-400 max-w-md mx-auto">${activeRunningTask.description}</p>
+                </div>
+
+                <!-- CRONÔMETRO -->
+                <div class="bg-slate-950/80 border border-slate-800 p-8 rounded-2xl max-w-sm mx-auto shadow-inner space-y-1">
+                  <span class="text-xs text-slate-500 uppercase font-bold tracking-wider">Tempo Decorrido</span>
+                  <div id="active-task-clock" class="text-5xl font-mono font-black text-indigo-400 tracking-tight">
+                    ${formatDurationHMS(getTaskCurrentDuration(activeRunningTask))}
+                  </div>
+                  <span class="text-[10px] text-slate-400 block pt-1">
+                    Estimado: ${activeRunningTask.estTime ? activeRunningTask.estTime + 'h' : 'Não definido'}
+                  </span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4">
+                  <button
+                    onclick="handleOpenPauseTaskAction('${activeRunningTask.id}')"
+                    class="bg-amber-600/10 hover:bg-amber-600 text-amber-400 hover:text-white border border-amber-500/20 py-3.5 px-4 rounded-xl text-sm font-bold transition-all"
+                  >
+                    Pausar Atividade
+                  </button>
+                  
+                  <button
+                    onclick="handleTriggerCompleteTask('${activeRunningTask.id}')"
+                    class="bg-emerald-600 hover:bg-emerald-500 text-white py-3.5 px-4 rounded-xl text-sm font-black transition-all shadow-lg shadow-emerald-600/15"
+                  >
+                    Concluir Atividade
+                  </button>
+
+                  <button
+                    onclick="handleOpenCancelTaskAction('${activeRunningTask.id}')"
+                    class="bg-red-600/10 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/20 py-3.5 px-4 rounded-xl text-sm font-bold transition-all"
+                  >
+                    Cancelar Atividade
+                  </button>
+                </div>
+
+                <p class="text-[11px] text-slate-500">
+                  A navegação e demais funções do portal estão congeladas para garantir a precisão da contabilização.
+                </p>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- TELA DE BLOQUEIO DO COLABORADOR - EM INTERVALO (FREEZE SCREEN) -->
+          ${state.currentUser.role === 'employee' && state.activeBreak ? `
+            <div class="fixed inset-0 bg-slate-950/95 backdrop-blur-md z-50 flex flex-col items-center justify-center p-6 text-center select-none">
+              <div class="max-w-2xl w-full space-y-8 bg-slate-900 border border-slate-850 p-8 rounded-3xl shadow-2xl relative overflow-hidden">
+                <div class="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-500 animate-pulse"></div>
+                
+                <div class="space-y-2">
+                  <span class="text-[10px] uppercase font-bold tracking-widest text-amber-400 animate-pulse-fast bg-amber-500/10 px-3 py-1 rounded-full">
+                    Intervalo Ativo • Tempo Ocioso Pausado
+                  </span>
+                  <h2 class="text-3xl font-black text-white">Intervalo: ${state.activeBreak.type}</h2>
+                  <p class="text-sm text-slate-400 max-w-md mx-auto">Seu tempo ocioso foi congelado enquanto você usufrui do seu intervalo de descanso.</p>
+                </div>
+
+                <!-- CRONÔMETRO DO INTERVALO -->
+                <div class="bg-slate-950/80 border border-slate-800 p-8 rounded-2xl max-w-sm mx-auto shadow-inner space-y-1">
+                  <span class="text-xs text-slate-500 uppercase font-bold tracking-wider">Tempo Decorrido</span>
+                  <div id="active-break-clock" class="text-5xl font-mono font-black text-amber-500 tracking-tight">
+                    ${formatDurationHMS(Date.now() - state.activeBreak.startedAt)}
+                  </div>
+                </div>
+
+                <div class="pt-4 flex justify-center">
+                  <button
+                    onclick="handleEndBreak()"
+                    class="bg-amber-600 hover:bg-amber-500 text-white font-bold py-3.5 px-8 rounded-xl text-sm transition-all shadow-lg"
+                  >
+                    Concluir Intervalo
+                  </button>
+                </div>
+
+                <p class="text-[11px] text-slate-500">
+                  Ao finalizar, as funções do portal serão desbloqueadas. Certifique-se de iniciar uma atividade para não acumular tempo ocioso.
+                </p>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- CORPO CENTRAL DA PLATAFORMA -->
+          <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col justify-start relative print:p-0">
+            
+            <!-- SELETOR DE DIA PARA DISPOSITIVOS MÓVEIS -->
+            <div class="block md:hidden mb-4 no-print">
+              <div class="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <span class="text-xs text-slate-400 font-semibold">Dia de Trabalho:</span>
+                <select
+                  onchange="handleDayChange(this.value)"
+                  class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-indigo-400 font-bold focus:outline-none"
+                >
+                  ${WEEKDAYS.map(day => `<option value="${day}" ${state.systemDay === day ? 'selected' : ''}>${day} ${getActualCurrentWeekday() === day ? '(Hoje)' : ''}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+
+            <div class="flex flex-col lg:flex-row gap-8 items-start w-full print:block">
+              
+              <!-- NAVEGAÇÃO LATERAL -->
+              <aside class="w-full lg:w-64 shrink-0 bg-slate-950 border border-slate-800/80 rounded-2xl p-4 space-y-2 no-print">
+                <div class="p-2 mb-2">
+                  <p class="text-xs font-bold text-slate-500 uppercase tracking-widest">Navegação Principal</p>
+                </div>
+
+                ${state.currentUser.role === 'admin' ? `
+                  <button onclick="switchTab('dashboard')" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium ${state.activeTab === 'dashboard' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-900'}">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v4a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" /></svg>
+                    <span>Painel Realtime</span>
+                  </button>
+                  <button onclick="switchTab('employees')" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium ${state.activeTab === 'employees' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-900'}">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z" /></svg>
+                    <span>Colaboradores (${state.employees.length})</span>
+                  </button>
+                  <button onclick="switchTab('templates')" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium ${state.activeTab === 'templates' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-900'}">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
+                    <span>Gerar Atividade</span>
+                  </button>
+                  <button onclick="switchTab('assign')" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium ${state.activeTab === 'assign' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-900'}">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" /></svg>
+                    <span>Atribuir Tarefa</span>
+                  </button>
+                  <button onclick="switchTab('reports')" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium ${state.activeTab === 'reports' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-900'}">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H3a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    <span>Relatórios Operacionais</span>
+                  </button>
+                ` : `
+                  <button onclick="switchTab('myTasks')" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium ${state.activeTab === 'myTasks' ? 'bg-pink-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-900'}">
+                    <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 3V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
+                    <span>Minha Escala Diária</span>
+                  </button>
+
+                  <button onclick="openBreakSelectionModal()" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition-all text-sm font-medium text-slate-400 hover:text-white hover:bg-slate-950 border border-transparent hover:border-amber-500/20">
+                    <svg class="w-4 h-4 shrink-0 text-amber-400 animate-pulse" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    <span class="text-amber-300 font-semibold">Registrar Intervalo</span>
+                  </button>
+                `}
+
+                <!-- ALERTA DINÂMICO DE TEMPO OCIOSO DO OPERADOR -->
+                ${state.currentUser.role === 'employee' ? `
+                  <div id="operator-idle-alert" class="hidden bg-red-950/80 border border-red-500/40 rounded-xl p-4 mt-4 animate-pulse space-y-2 text-center text-red-200">
+                    <div class="flex items-center justify-center space-x-2 text-red-400 font-bold uppercase tracking-wider text-xs">
+                      <svg class="w-4 h-4 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                      </svg>
+                      <span>Alerta Ociosidade</span>
+                    </div>
+                    <p class="text-[10px] text-red-300 leading-tight">Você acumulou mais de 1 minuto sem atividades em andamento hoje!</p>
+                    <div class="bg-red-900/40 py-1.5 rounded-lg border border-red-850">
+                      <span id="operator-idle-clock" class="font-mono font-bold text-lg text-white">00:00:00</span>
+                    </div>
+                  </div>
+                ` : ''}
+              </aside>
+
+              <!-- ÁREA DINÂMICA DO CONTEÚDO -->
+              <section class="flex-1 w-full bg-slate-950/40 border border-slate-850 rounded-2xl p-6 min-h-[500px] print:border-none print:bg-transparent print:p-0">
+                ${renderActiveTab(completed, pending, unassigned, completionRate, rankingList, todayTasks)}
+              </section>
+
+            </div>
+          </main>
+
+          <!-- RODAPÉ -->
+          <footer class="mt-12 bg-slate-950/40 border-t border-slate-850 py-6 text-center text-xs text-slate-500 no-print">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-1">
+              <p>© 2026 Plataforma de Gestão Operacional. Todos os direitos reservados.</p>
+              <p class="text-slate-600">Hospedado via GitHub Pages • Sincronização e persistência de dados local integrada.</p>
+            </div>
+          </footer>
+
+          <!-- SISTEMAS DE MODAIS -->
+          ${renderModals()}
+
+        </div>
+      `;
+    }
+
+    // ==========================================
+    // RENDERIZADOR DOS COMPONENTES DAS ABAS
+    // ==========================================
+    function renderActiveTab(completed, pending, unassigned, completionRate, rankingList, todayTasks) {
+      
+      // ABA: PAINEL REALTIME (ADMIN)
+      if (state.activeTab === 'dashboard' && state.currentUser.role === 'admin') {
+        return `
+          <div class="space-y-8 animate-fadeIn">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+              <div>
+                <h2 class="text-xl font-bold text-white">Monitoramento de Desempenho Realtime</h2>
+                <p class="text-xs text-slate-400 mt-1">Produtividade geral e monitoramento de tempo ativo e ocioso da equipe.</p>
+              </div>
+              <button 
+                onclick="resetToDefaults()" 
+                class="bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-800"
+                title="Restaura os dados originais no banco local"
+              >
+                Resetar Dados
+              </button>
+            </div>
+
+            <!-- CARDS DE MÉTRICAS -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div class="bg-slate-950 border border-slate-800 p-5 rounded-2xl">
+                <span class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Tarefas de Hoje</span>
+                <div class="text-3xl font-black text-white mt-1">${todayTasks.length}</div>
+              </div>
+              <div class="bg-slate-950 border border-slate-800 p-5 rounded-2xl">
+                <span class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Pendentes</span>
+                <div class="text-3xl font-black text-amber-500 mt-1">${pending}</div>
+              </div>
+              <div class="bg-slate-950 border border-slate-800 p-5 rounded-2xl">
+                <span class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Sem Atribuição</span>
+                <div class="text-3xl font-black text-yellow-500 mt-1">${unassigned}</div>
+              </div>
+              <div class="bg-slate-950 border border-slate-800 p-5 rounded-2xl">
+                <span class="text-xs font-semibold text-slate-500 uppercase tracking-wide">Produtividade Média</span>
+                <div class="text-3xl font-black text-emerald-400 mt-1">${completionRate}%</div>
+              </div>
+            </div>
+
+            <!-- MONITOR DE COLABORADORES REALTIME -->
+            <div class="space-y-4">
+              <h3 class="font-bold text-slate-300 text-sm">Status Atual da Equipe (Realtime)</h3>
+              <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+                ${state.employees.map(emp => {
+                  const stats = getEmployeeShiftDurations(emp.id);
+                  const runningTask = state.tasks.find(t => t.employeeId === emp.id && t.status === 'Em Andamento');
+                  const pausedTask = state.tasks.find(t => t.employeeId === emp.id && t.status === 'Pausada');
+                  const activeBreak = state.activeBreak && state.currentUser && state.currentUser.id === emp.id;
+                  
+                  let statusText = "Desconectado";
+                  let statusColor = "border-slate-800 bg-slate-950/40 opacity-70";
+                  let badgeColor = "bg-slate-900 text-slate-400";
+                  
+                  if (stats.isActive) {
+                    if (runningTask) {
+                      statusText = "Em Atividade";
+                      statusColor = "border-blue-500/50 bg-blue-950/10 shadow-lg shadow-blue-500/5";
+                      badgeColor = "bg-blue-500/10 text-blue-400 animate-pulse-fast";
+                    } else if (state.activeBreak && emp.id === state.currentUser.id) {
+                      statusText = `Em ${state.activeBreak.type}`;
+                      statusColor = "border-amber-500/40 bg-amber-950/10";
+                      badgeColor = "bg-amber-500/10 text-amber-400 animate-pulse-fast";
+                    } else if (pausedTask) {
+                      statusText = "Pausado";
+                      statusColor = "border-amber-500/40 bg-amber-950/10";
+                      badgeColor = "bg-amber-500/10 text-amber-400";
+                    } else {
+                      statusText = "Ocioso";
+                      statusColor = "border-yellow-500/40 bg-yellow-950/10";
+                      badgeColor = "bg-yellow-500/10 text-yellow-400 animate-pulse-fast";
+                    }
+                  } else if (stats.ended) {
+                    statusText = "Turno Fechado";
+                    statusColor = "border-purple-950 bg-purple-950/10";
+                    badgeColor = "bg-purple-950 text-purple-400";
+                  }
+
+                  return `
+                    <div class="border rounded-2xl p-5 flex flex-col justify-between transition-all ${statusColor}">
+                      <div class="flex justify-between items-start">
+                        <div class="flex items-center space-x-3">
+                          <div class="h-11 w-11 rounded-xl bg-gradient-to-br ${emp.avatarColor} flex items-center justify-center text-white font-bold text-sm shadow-md">
+                            ${emp.avatarChar}
+                          </div>
+                          <div>
+                            <h4 class="font-bold text-white text-sm">${emp.name}</h4>
+                            <p class="text-[11px] text-slate-400">${emp.role}</p>
+                          </div>
+                        </div>
+                        <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${badgeColor}">
+                          ${statusText}
+                        </span>
+                      </div>
+
+                      <div class="my-5 py-3 px-4 bg-slate-950/50 rounded-xl border border-slate-850 space-y-2 text-xs">
+                        ${runningTask ? `
+                          <div class="flex justify-between text-[11px] text-slate-400">
+                            <span>Atividade Corrente:</span>
+                            <span class="font-bold text-indigo-400 truncate max-w-[150px]" title="${runningTask.title}">${runningTask.title}</span>
+                          </div>
+                          <div class="flex justify-between items-center pt-1 border-t border-slate-900">
+                            <span>Em execução:</span>
+                            <span id="running-task-clock-${emp.id}" class="font-mono text-blue-400 font-bold text-sm">
+                              ${formatDurationHMS(getTaskCurrentDuration(runningTask))}
+                            </span>
+                          </div>
+                        ` : (state.activeBreak && emp.id === state.currentUser.id) ? `
+                          <div class="flex justify-between text-[11px] text-slate-400">
+                            <span>Descansando no intervalo:</span>
+                            <span class="font-bold text-amber-500">${state.activeBreak.type}</span>
+                          </div>
+                        ` : pausedTask ? `
+                          <div class="flex justify-between text-[11px] text-slate-400">
+                            <span>Atividade Pausada:</span>
+                            <span class="font-bold text-amber-500 truncate max-w-[150px]" title="${pausedTask.title}">${pausedTask.title}</span>
+                          </div>
+                          <div class="text-[10px] text-slate-500 pt-1 border-t border-slate-900 line-clamp-1">
+                            Motivo: ${pausedTask.timeLogs?.filter(l => l.type === 'pause').pop()?.reason || 'Sem justificativa'}
+                          </div>
+                        ` : stats.isActive ? `
+                          <div class="text-center text-yellow-400/90 font-semibold py-1">
+                            Ocioso • Aguardando atividade
+                          </div>
+                        ` : `
+                          <div class="text-center text-slate-500 py-1">
+                            Turno fechado ou não iniciado.
+                          </div>
+                        `}
+                      </div>
+
+                      <div class="grid grid-cols-2 gap-2 text-center text-[10px] text-slate-400">
+                        <div class="bg-slate-900/50 py-1.5 rounded-lg border border-slate-850/40">
+                          <span class="block text-slate-500 uppercase tracking-widest text-[8px]">Atividade</span>
+                          <span id="stats-worked-${emp.id}" class="font-mono font-bold text-slate-200">${formatDurationHMS(stats.worked)}</span>
+                        </div>
+                        <div class="bg-slate-900/50 py-1.5 rounded-lg border border-slate-850/40">
+                          <span class="block text-slate-500 uppercase tracking-widest text-[8px]">Ociosidade</span>
+                          <span id="stats-idle-${emp.id}" class="font-mono font-bold text-yellow-500">${formatDurationHMS(stats.idle)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- RANKING DE PRODUTIVIDADE -->
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+              <div class="lg:col-span-2 bg-slate-950 border border-slate-800 p-6 rounded-2xl space-y-4">
+                <h3 class="font-bold text-slate-200 text-sm">Ranking de Produtividade da Equipe</h3>
+                <div class="space-y-4">
+                  ${rankingList.map((emp, index) => {
+                    const stats = getEmployeeShiftDurations(emp.id);
+                    return `
+                      <div class="bg-slate-900/50 border border-slate-850 p-4 rounded-xl flex items-center justify-between gap-4">
+                        <div class="flex items-center space-x-3">
+                          <span class="text-sm font-black w-6 text-center ${index === 0 ? 'text-yellow-400' : index === 1 ? 'text-slate-300' : 'text-amber-600'}">
+                            #${index + 1}
+                          </span>
+                          <div class="text-left">
+                            <h4 class="font-bold text-sm text-slate-200">${emp.name}</h4>
+                            <p class="text-xs text-slate-400">${emp.role}</p>
+                          </div>
+                        </div>
+                        <div class="text-right">
+                          <span class="text-xs font-bold text-indigo-400">${emp.completed} Concluídas</span>
+                          <p class="text-[10px] text-slate-500">Produção: ${formatDurationHMS(stats.worked)}</p>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+
+              <!-- DESEMPENHO EM CARD -->
+              <div class="bg-slate-950 border border-slate-800 p-6 rounded-2xl space-y-4">
+                <h3 class="font-bold text-slate-200 text-sm">Controle de Desempenho (Estimado vs Real)</h3>
+                <div class="space-y-4 pt-2">
+                  ${state.tasks.filter(t => t.status === 'Concluída').slice(0, 3).map(task => {
+                    const realDuration = task.activeDuration || 0;
+                    const estDuration = task.estTime && task.estTime !== 'Sem estimativa' ? parseFloat(task.estTime.replace(':', '.')) * 3600000 : 0;
+                    const exceeded = estDuration > 0 && realDuration > estDuration;
+                    return `
+                      <div class="space-y-1.5 text-xs">
+                        <div class="flex items-start justify-between gap-2">
+                          <span class="font-bold text-slate-300 leading-snug" title="${task.title}">${task.title}</span>
+                          <span class="font-mono text-[11px] whitespace-nowrap flex-shrink-0 ${exceeded ? 'text-red-400' : 'text-emerald-400'}">
+                            ${exceeded ? 'Acima do estimado' : 'No prazo'}
+                          </span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2 text-[10px] text-slate-500">
+                          <span>Estimado: ${task.estTime}h</span>
+                          <span>Real: ${formatDurationHMS(realDuration)}</span>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                  ${state.tasks.filter(t => t.status === 'Concluída').length === 0 ? `
+                    <p class="text-xs text-slate-500 text-center py-4">Nenhuma tarefa concluída hoje para cálculo de tempo.</p>
+                  ` : ''}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // ABA: GESTÃO DE COLABORADORES
+      if (state.activeTab === 'employees' && state.currentUser.role === 'admin') {
+        return `
+          <div class="space-y-6 animate-fadeIn">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+              <div>
+                <h2 class="text-xl font-bold text-white">Gestão Operacional da Equipe</h2>
+                <p class="text-xs text-slate-400 mt-1">Cadastre, edite informações ou redefina permissões de colaboradores</p>
+              </div>
+              <button
+                onclick="openAddEmployeeModal()"
+                class="inline-flex items-center space-x-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all self-start md:self-auto"
+              >
+                <span>Cadastrar Colaborador</span>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+              ${state.employees.map(emp => `
+                <div class="bg-slate-950 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between">
+                  <div class="flex items-start justify-between">
+                    <div class="flex items-center space-x-3">
+                      <div class="h-11 w-11 rounded-xl bg-gradient-to-br ${emp.avatarColor} flex items-center justify-center font-bold text-white shadow-md">
+                        ${emp.avatarChar}
+                      </div>
+                      <div>
+                        <h4 class="font-bold text-white text-sm">${emp.name}</h4>
+                        <p class="text-xs text-indigo-400">${emp.role}</p>
+                      </div>
+                    </div>
+                    <span class="text-[9px] font-bold text-slate-500 bg-slate-900 px-2.5 py-0.5 rounded-full border border-slate-850">
+                      @${emp.username}
+                    </span>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2 my-5 bg-slate-900/40 p-3 rounded-xl border border-slate-850">
+                    <div>
+                      <span class="block text-[9px] text-slate-500 font-bold uppercase">Cadastrado</span>
+                      <span class="text-xs text-slate-300 font-medium">${emp.createdAt}</span>
+                    </div>
+                    <div>
+                      <span class="block text-[9px] text-slate-500 font-bold uppercase">Senha</span>
+                      <span class="text-xs text-indigo-300 font-mono tracking-wider">${emp.password}</span>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center justify-between border-t border-slate-850 pt-4 mt-2">
+                    <span class="text-xs text-slate-500">ID: #${emp.id}</span>
+                    <div class="flex space-x-2">
+                      <button onclick="openEditEmployee('${emp.id}')" class="hover:bg-slate-900 text-xs text-slate-300 border border-slate-800 hover:border-slate-700 px-3 py-1.5 rounded-lg">Editar</button>
+                      <button onclick="deleteEmployee('${emp.id}')" class="p-1.5 bg-red-950/20 text-red-400 rounded-lg hover:bg-red-950/40">Excluir</button>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      // ABA: GERAR ATIVIDADE (MODELOS)
+      if (state.activeTab === 'templates' && state.currentUser.role === 'admin') {
+        return `
+          <div class="space-y-6 animate-fadeIn">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+              <div>
+                <h2 class="text-xl font-bold text-white">Biblioteca de Modelos de Atividades</h2>
+                <p class="text-xs text-slate-400 mt-1">Biblioteca de modelos frequentes criados pela gerência.</p>
+              </div>
+              <button onclick="openAddTemplateModal()" class="inline-flex items-center space-x-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition-all self-start">
+                <span>Novo Modelo</span>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+              ${state.templates.map(tpl => `
+                <div class="bg-slate-950 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between">
+                  <div>
+                    <div class="flex items-center justify-between mb-3">
+                      <span class="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-indigo-950 text-indigo-400">
+                        Prioridade: ${tpl.priority}
+                      </span>
+                    </div>
+                    <h3 class="text-base font-bold text-white mb-2">${tpl.title}</h3>
+                    <p class="text-xs text-slate-400 leading-relaxed mb-4">${tpl.description}</p>
+                  </div>
+
+                  <div class="border-t border-slate-850 pt-4 flex items-center justify-between">
+                    <span class="text-xs text-slate-400">Estimativa: <strong class="text-indigo-400 font-medium">${tpl.defaultEstTime || 'Variável'}</strong></span>
+                    <div class="flex space-x-2">
+                      <button onclick="useTemplate('${tpl.id}')" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold">Instanciar</button>
+                      <button onclick="deleteTemplate('${tpl.id}')" class="p-1.5 bg-red-950/20 text-red-400 rounded-lg">Excluir</button>
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      // ABA: ATRIBUIR TAREFA (ADMIN)
+      if (state.activeTab === 'assign' && state.currentUser.role === 'admin') {
+        return `
+          <div class="space-y-6 animate-fadeIn">
+            <div class="border-b border-slate-800 pb-5">
+              <h2 class="text-xl font-bold text-white">Criar e Atribuir Atividade</h2>
+              <p class="text-xs text-slate-400 mt-1">Carregue um modelo pré-configurado ou crie uma tarefa customizada.</p>
+            </div>
+
+            <form onsubmit="handleAssignTask(event)" class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+              <div class="lg:col-span-2 space-y-6">
+                <div>
+                  <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Reutilizar Modelo de Atividade (Opcional)</label>
+                  <select
+                    id="assign-template-select"
+                    onchange="loadAssignTemplate(this.value)"
+                    class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="">-- Atividade avulsa --</option>
+                    ${state.templates.map(t => `<option value="${t.id}" ${state.assignmentForm.selectedTemplateId === t.id ? 'selected' : ''}>${t.title}</option>`).join('')}
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Colaborador Executor</label>
+                  <select
+                    id="assign-employee-select"
+                    required
+                    class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="">Deixar pendente / Sem responsável</option>
+                    ${state.employees.map(emp => `<option value="${emp.id}" ${state.assignmentForm.employeeId === emp.id ? 'selected' : ''}>${emp.name} (${emp.role})</option>`).join('')}
+                  </select>
+                </div>
+
+                <!-- FREQUÊNCIA DE DIAS -->
+                <div class="bg-slate-950/60 border border-slate-850 p-5 rounded-2xl space-y-4">
+                  <label class="block text-xs font-bold uppercase tracking-wider text-slate-300">Dias da Semana para Execução</label>
+                  <div class="grid grid-cols-3 gap-2 bg-slate-900 p-1.5 rounded-xl border border-slate-800">
+                    <button type="button" onclick="setDayMode('single')" class="py-2 px-3 text-xs font-semibold rounded-lg transition-all ${state.daySelectionMode === 'single' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'}">Apenas um dia</button>
+                    <button type="button" onclick="setDayMode('multiple')" class="py-2 px-3 text-xs font-semibold rounded-lg transition-all ${state.daySelectionMode === 'multiple' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'}">Vários dias</button>
+                    <button type="button" onclick="setDayMode('all')" class="py-2 px-3 text-xs font-semibold rounded-lg transition-all ${state.daySelectionMode === 'all' ? 'bg-indigo-600 text-white shadow' : 'text-slate-400 hover:text-white'}">Todos os dias</button>
+                  </div>
+
+                  ${state.daySelectionMode === 'single' ? `
+                    <div class="space-y-1.5">
+                      <span class="block text-xs text-slate-400">Escolha o dia:</span>
+                      <select id="single-day-select" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 text-sm focus:outline-none">
+                        ${WEEKDAYS.map(day => `<option value="${day}" ${state.assignmentForm.weekday === day ? 'selected' : ''}>${day}</option>`).join('')}
+                      </select>
+                    </div>
+                  ` : state.daySelectionMode === 'multiple' ? `
+                    <div class="space-y-2">
+                      <span class="block text-xs text-slate-400">Selecione os dias aplicáveis:</span>
+                      <div class="flex flex-wrap gap-2">
+                        ${WEEKDAYS.map(day => {
+                          const isSelected = state.selectedWeekdays.includes(day);
+                          return `<button type="button" onclick="toggleSelectedDay('${day}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${isSelected ? 'bg-indigo-500/25 text-indigo-300 border-indigo-500' : 'bg-slate-900 text-slate-400 border-slate-800'}">${day}</button>`;
+                        }).join('')}
+                      </div>
+                    </div>
+                  ` : `
+                    <div class="bg-slate-900/60 p-3 rounded-xl border border-slate-850 text-xs text-slate-400">
+                      Esta atividade será configurada de forma recorrente para todos os 7 dias da semana operacional.
+                    </div>
+                  `}
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Título da Atividade</label>
+                  <input
+                    type="text"
+                    required
+                    id="assign-title"
+                    value="${state.assignmentForm.title}"
+                    oninput="state.assignmentForm.title = this.value"
+                    placeholder="Ex: Realizar inventário do Booking"
+                    class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Instruções de Execução</label>
+                  <textarea
+                    rows="4"
+                    required
+                    id="assign-desc"
+                    oninput="state.assignmentForm.description = this.value"
+                    placeholder="Detalhes operacionais específicos..."
+                    class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-slate-100 text-sm focus:outline-none focus:border-indigo-500"
+                  >${state.assignmentForm.description}</textarea>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Prioridade</label>
+                    <select id="assign-priority" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-slate-100 focus:outline-none">
+                      <option value="Baixa" ${state.assignmentForm.priority === 'Baixa' ? 'selected' : ''}>Baixa</option>
+                      <option value="Média" ${state.assignmentForm.priority === 'Média' ? 'selected' : ''}>Média</option>
+                      <option value="Alta" ${state.assignmentForm.priority === 'Alta' ? 'selected' : ''}>Alta</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Tempo Estimado</label>
+                    <input
+                      type="text"
+                      id="assign-est"
+                      value="${state.assignmentForm.estTime}"
+                      oninput="state.assignmentForm.estTime = this.value"
+                      placeholder="Ex: 01:30"
+                      class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 py-3 rounded-xl font-bold transition-all shadow-lg">
+                  Atribuir Atividade
+                </button>
+              </div>
+
+              <div class="bg-slate-950/60 border border-slate-850 p-6 rounded-2xl space-y-4 text-xs h-fit">
+                <h4 class="font-bold text-slate-200 uppercase tracking-wider">Cronograma Automatizado</h4>
+                <p class="text-slate-400 leading-relaxed">
+                  Ao programar a atividade, ela aparecerá de forma dinâmica na escala diária do colaborador responsável nos dias definidos.
+                </p>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
+      // ABA: RELATÓRIOS OPERACIONAIS (ADMIN)
+      if (state.activeTab === 'reports' && state.currentUser.role === 'admin') {
+        const hasSelectedEmployee = state.reportEmployeeId !== 'all';
+        const emp = hasSelectedEmployee ? state.employees.find(e => e.id === state.reportEmployeeId) : null;
+        const timeline = hasSelectedEmployee ? generateTimeline(state.reportEmployeeId) : [];
+        const stats = hasSelectedEmployee ? getEmployeeShiftDurations(state.reportEmployeeId) : null;
+
+        return `
+          <div class="space-y-6 animate-fadeIn print:space-y-4">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800 pb-5 no-print">
+              <div>
+                <h2 class="text-xl font-bold text-white">Relatórios Operacionais e Produtividade</h2>
+                <p class="text-xs text-slate-400 mt-1">Análise minuciosa de produtividade com controle estrito de tempos ociosos e intervalos.</p>
+              </div>
+              <div class="flex items-center space-x-3 self-start md:self-auto w-full md:w-auto">
+                <select
+                  onchange="handleReportEmployeeChange(this.value)"
+                  class="bg-slate-900 border border-slate-800 rounded-xl px-4 py-2 text-xs text-slate-100 focus:outline-none flex-1 md:flex-initial"
+                >
+                  <option value="all">Selecione o Colaborador...</option>
+                  ${state.employees.map(emp => `<option value="${emp.id}" ${state.reportEmployeeId === emp.id ? 'selected' : ''}>${emp.name}</option>`).join('')}
+                </select>
+                <button
+                  onclick="downloadExcelReport('${state.reportEmployeeId}')"
+                  class="no-print ${hasSelectedEmployee ? 'bg-emerald-700 hover:bg-emerald-600 cursor-pointer' : 'bg-slate-700 cursor-not-allowed opacity-50'} text-white text-xs font-bold px-4 py-2 rounded-xl transition-all flex items-center gap-1.5"
+                  title="${hasSelectedEmployee ? 'Exportar registros para Excel' : 'Selecione um colaborador primeiro'}"
+                  ${hasSelectedEmployee ? '' : 'disabled'}
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
+                  Excel
+                </button>
+                <button
+                  onclick="window.print()"
+                  class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all"
+                >
+                  Imprimir / PDF
+                </button>
+              </div>
+            </div>
+
+            ${!hasSelectedEmployee ? `
+              <div class="bg-slate-950 border border-slate-800 p-8 rounded-2xl text-center no-print">
+                <p class="text-sm text-slate-400">Selecione um operador no menu acima para auditar a Linha do Tempo de Produtividade, Ociosidade e Intervalos.</p>
+              </div>
+            ` : `
+              <div class="print-container space-y-6">
+                <div class="bg-slate-950 border border-slate-800 p-6 rounded-2xl print-card flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                  <div class="text-left space-y-1">
+                    <span class="text-[10px] uppercase font-bold tracking-wider text-indigo-400 font-sans">Relatório Consolidado de Produtividade</span>
+                    <h3 class="text-xl font-black text-white font-sans">${emp?.name}</h3>
+                    <p class="text-xs text-slate-400 font-sans">${emp?.role} • Cadastro em ${emp?.createdAt}</p>
+                  </div>
+                  <div class="text-right space-y-1 font-mono text-xs">
+                    <p class="text-slate-400">Data de Auditoria: ${new Date().toLocaleDateString('pt-BR')}</p>
+                    <p class="text-yellow-400 font-bold">Tempo Total de Ociosidade: ${formatDurationHMS(stats.idle)}</p>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div class="bg-slate-950 border border-slate-800 p-4 rounded-xl print-card">
+                    <span class="text-[10px] uppercase text-slate-500 font-bold block">Tempo de Turno</span>
+                    <span class="text-lg font-bold font-mono text-slate-200">${formatDurationHMS(stats.totalShift)}</span>
+                  </div>
+                  <div class="bg-slate-950 border border-slate-800 p-4 rounded-xl print-card">
+                    <span class="text-[10px] uppercase text-slate-500 font-bold block">Produção Ativa</span>
+                    <span class="text-lg font-bold font-mono text-indigo-400">${formatDurationHMS(stats.worked)}</span>
+                  </div>
+                  <div class="bg-slate-950 border border-slate-800 p-4 rounded-xl print-card">
+                    <span class="text-[10px] uppercase text-slate-500 font-bold block">Descansos & Pausas</span>
+                    <span class="text-lg font-bold font-mono text-amber-500">${formatDurationHMS(stats.paused + stats.breaks)}</span>
+                  </div>
+                  <div class="bg-slate-950 border border-slate-800 p-4 rounded-xl print-card">
+                    <span class="text-[10px] uppercase text-slate-500 font-bold block">Ociosidade Real</span>
+                    <span class="text-lg font-bold font-mono text-yellow-500">${formatDurationHMS(stats.idle)}</span>
+                  </div>
+                </div>
+
+                <!-- LINHA DO TEMPO CRONOLÓGICA -->
+                <div class="bg-slate-950 border border-slate-800 p-6 rounded-2xl print-card space-y-6">
+                  <h4 class="font-bold text-sm text-slate-300 border-b border-slate-850 pb-2">Linha do Tempo e Auditoria de Ociosidade</h4>
+                  
+                  ${timeline.length === 0 ? `
+                    <p class="text-xs text-slate-500 text-center py-6">Nenhum evento registrado hoje para este colaborador.</p>
+                  ` : `
+                    <div class="relative border-l border-slate-850 ml-3 space-y-6 pl-6">
+                      ${timeline.map(evt => `
+                        <div class="relative">
+                          <span class="absolute -left-9 top-1.5 h-6 w-6 rounded-full border-4 border-slate-950 flex items-center justify-center text-[10px] font-bold ${
+                            evt.type === 'shift_start' || evt.type === 'shift_end' ? 'bg-purple-600 text-purple-100' :
+                            evt.type === 'work_start' || evt.type === 'work_resume' ? 'bg-blue-600 text-blue-100' :
+                            evt.type === 'work_complete' ? 'bg-emerald-650 text-emerald-100' :
+                            evt.type === 'break_start' || evt.type === 'break_end' ? 'bg-amber-550 text-amber-100 animate-pulse' :
+                            evt.type === 'idle_gap' ? 'bg-red-900 text-red-100' :
+                            evt.type === 'pause_gap' || evt.type === 'work_pause' ? 'bg-amber-600 text-amber-100' :
+                            'bg-slate-650 text-slate-100'
+                          }"></span>
+                          
+                          <div class="space-y-1">
+                            <div class="flex justify-between items-baseline">
+                              <h5 class="font-bold text-sm text-slate-200">${evt.title}</h5>
+                              <span class="text-xs font-mono text-slate-500">${new Date(evt.time).toLocaleTimeString('pt-BR')}</span>
+                            </div>
+                            <p class="text-xs text-slate-400">${evt.description}</p>
+                          </div>
+                        </div>
+                      `).join('')}
+                    </div>
+                  `}
+                </div>
+              </div>
+            `}
+
+            <!-- NOTIFICAÇÕES -->
+            <div class="bg-slate-950 border border-slate-800 p-6 rounded-2xl space-y-4 no-print">
+              <h3 class="font-bold text-slate-200 text-sm">Histórico Realtime de Notificações</h3>
+              <div class="space-y-2 max-h-[250px] overflow-y-auto pr-2">
+                ${state.notifications.map(notif => `
+                  <div class="bg-slate-900 border border-slate-850 p-3 rounded-lg text-xs flex justify-between gap-4">
+                    <span class="text-slate-300 font-medium">${notif.message}</span>
+                    <span class="text-slate-500 shrink-0">${new Date(notif.timestamp).toLocaleTimeString('pt-BR')}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // ABA: MINHAS TAREFAS (COLABORADOR)
+      if (state.activeTab === 'myTasks' && state.currentUser.role === 'employee') {
+        const activeShift = getActiveShift();
+        const isToday = isCurrentDayActive();
+
+        return `
+          <div class="space-y-6 animate-fadeIn">
+            
+            <!-- ALERTA DE DIA INATIVO (BLOQUEIO DE MODIFICAÇÕES) -->
+            ${!isToday ? `
+              <div class="bg-blue-950/40 border border-blue-800 text-blue-300 px-4 py-3 rounded-xl text-xs flex items-center space-x-2">
+                <svg class="w-4 h-4 text-blue-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span>Você está visualizando a escala de outro dia. <strong>Somente a visualização é permitida</strong>. Modificações só podem ser realizadas no dia atual (<strong>${getActualCurrentWeekday()}</strong>).</span>
+              </div>
+            ` : ''}
+
+            ${!activeShift ? `
+              <div class="text-center py-16 bg-slate-950 border border-slate-850 rounded-3xl space-y-4 px-4">
+                <div class="mx-auto h-12 w-12 bg-pink-500/10 rounded-2xl flex items-center justify-center border border-pink-500/20 mb-4">
+                  <svg class="w-6 h-6 text-pink-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                </div>
+                <h3 class="font-bold text-slate-200 text-xl">Inicie o Turno Operacional</h3>
+                <p class="text-xs text-slate-400 max-w-sm mx-auto">
+                  Para visualizar sua rotina diária e atividades atribuídas para hoje, é necessário registrar o início da jornada de trabalho.
+                </p>
+                <button
+                  onclick="handleStartShift()"
+                  class="bg-pink-600 hover:bg-pink-500 text-white font-bold py-3 px-8 rounded-xl transition-all shadow-lg mt-2"
+                >
+                  Iniciar Turno
+                </button>
+              </div>
+            ` : `
+              <div class="space-y-6">
+                <div class="bg-slate-950/80 border border-slate-800 p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  ${isToday ? `
+                    <button
+                      onclick="openEndShiftCheck()"
+                      class="bg-purple-900 hover:bg-purple-850 text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all self-start md:self-auto"
+                    >
+                      Encerrar Turno Operacional
+                    </button>
+                  ` : ''}
+                </div>
+
+                <!-- APONTAR TAREFA EXTRA (Disponível apenas no dia atual) -->
+                ${isToday ? `
+                  <div class="bg-slate-950 border border-slate-850 p-5 rounded-2xl space-y-3">
+                    <h4 class="font-bold text-xs uppercase tracking-wider text-slate-300">Apontar Atividade Extra</h4>
+                    <form onsubmit="handleCreateExtraTask(event)" class="flex flex-col sm:flex-row gap-3">
+                      <input
+                        type="text"
+                        required
+                        id="extra-task-input"
+                        value="${state.extraTaskDescription}"
+                        oninput="state.extraTaskDescription = this.value"
+                        placeholder="Ex: Organizar faturamento ou vistoriar almoxarifado..."
+                        class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                      />
+                      <button type="submit" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-5 py-2.5 rounded-xl transition-all shrink-0">
+                        Criar Apontamento
+                      </button>
+                    </form>
+                  </div>
+                ` : ''}
+
+                <!-- MINHAS TAREFAS -->
+                <div class="space-y-4">
+                  <h3 class="font-bold text-slate-300 text-sm">Minhas Atividades para ${state.systemDay}</h3>
+                  ${(() => {
+                    const myTasks = state.tasks.filter(t => 
+                      t.employeeId === state.currentUser.id && 
+                      (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay)
+                    );
+
+                    const completedTasks = myTasks.filter(t => t.status === 'Concluída');
+                    const uncompletedTasks = myTasks.filter(t => t.status !== 'Concluída' && t.status !== 'Cancelada');
+
+                    if (myTasks.length === 0) {
+                      return `
+                        <div class="text-center py-12 border border-dashed border-slate-800 rounded-xl">
+                          <p class="text-xs text-slate-500">Nenhuma atividade operacional atribuída para você neste dia.</p>
+                        </div>
+                      `;
+                    }
+
+                    return `
+                      <div class="space-y-6">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                          ${uncompletedTasks.map(task => {
+                            const isPaused = task.status === 'Pausada';
+                            return `
+                              <div class="bg-slate-950 border p-5 rounded-2xl flex flex-col justify-between transition-all ${isPaused ? 'border-amber-500/50 bg-amber-950/5' : 'border-slate-800'}">
+                                <div>
+                                  <div class="flex justify-between items-center mb-3">
+                                    <span class="text-[10px] text-slate-500">Acumulado: ${formatDurationHMS(getTaskCurrentDuration(task))}</span>
+                                    <span class="text-[9px] font-extrabold uppercase px-2 py-0.5 rounded ${isPaused ? 'bg-amber-500/20 text-amber-400' : 'bg-slate-800 text-slate-400'}">
+                                      ${isPaused ? 'Pausada' : task.priority}
+                                    </span>
+                                  </div>
+                                  <h4 class="font-bold text-white text-base mb-1">${task.title}</h4>
+                                  <p class="text-xs text-slate-400 mb-4">${task.description}</p>
+                                </div>
+
+                                <div class="border-t border-slate-850 pt-4 flex justify-between items-center">
+                                  <span class="text-xs text-slate-500">Est: ${task.estTime}</span>
+                                  <div class="flex space-x-2 items-center">
+                                    ${task.status === 'Pendente' && isToday ? `
+                                      <button onclick="handleStartTask('${task.id}')" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors">Iniciar</button>
+                                    ` : ''}
+                                    ${task.status === 'Pausada' && isToday ? `
+                                      <button onclick="handleResumeTask('${task.id}')" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors">Retomar</button>
+                                    ` : ''}
+                                    ${!isToday ? `
+                                      <span class="text-[10px] text-slate-500 italic">Visualização apenas</span>
+                                    ` : ''}
+                                  </div>
+                                </div>
+                              </div>
+                            `;
+                          }).join('')}
+                          ${uncompletedTasks.length === 0 ? `
+                            <div class="md:col-span-2 text-center py-6 bg-slate-950/20 rounded-xl border border-dashed border-slate-800">
+                              <p class="text-xs text-slate-500">Tudo pronto! Nenhuma atividade pendente de início para você.</p>
+                            </div>
+                          ` : ''}
+                        </div>
+
+                        ${completedTasks.length > 0 ? `
+                          <div class="space-y-3 pt-4 border-t border-slate-800">
+                            <h4 class="font-bold text-xs text-slate-400 uppercase tracking-wider">Concluídas</h4>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              ${completedTasks.map(task => `
+                                <div class="bg-slate-950/40 border border-slate-900 p-4 rounded-xl flex items-center justify-between opacity-60">
+                                  <div>
+                                    <h5 class="font-bold text-sm text-slate-300 line-through">${task.title}</h5>
+                                    <p class="text-[10px] text-slate-500">Tempo: ${formatDurationHMS(task.activeDuration)}</p>
+                                    ${task.observation ? `
+                                      <p class="text-[10px] text-indigo-400 italic">Obs: "${task.observation}"</p>
+                                    ` : ''}
+                                  </div>
+                                  <span class="text-[10px] font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">Concluída</span>
+                                </div>
+                              `).join('')}
+                            </div>
+                          </div>
+                        ` : ''}
+                      </div>
+                    `;
+                  })()}
+                </div>
+              </div>
+            `}
+          </div>
+        `;
+      }
+    }
+
+    // ==========================================
+    // RENDERIZADOR DE TODOS OS MODAIS DO PORTAL
+    // ==========================================
+    function renderModals() {
+      let html = '';
+
+      // Modal: Adicionar Colaborador
+      if (state.showAddEmployeeModal) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full space-y-4">
+              <h3 class="font-bold text-white text-lg">Novo Colaborador</h3>
+              <form onsubmit="handleAddEmployeeSubmit(event)" class="space-y-4">
+                <input type="text" id="new-emp-name" required placeholder="Nome Completo" value="${state.newEmployee.name}" oninput="state.newEmployee.name = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="text" id="new-emp-role" required placeholder="Cargo / Função" value="${state.newEmployee.role}" oninput="state.newEmployee.role = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="text" id="new-emp-user" required placeholder="Login de Acesso" value="${state.newEmployee.username}" oninput="state.newEmployee.username = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="text" id="new-emp-password" required placeholder="Senha de Acesso" value="${state.newEmployee.password || ''}" oninput="state.newEmployee.password = this.value" autocomplete="new-password" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="email" id="new-emp-email" required placeholder="E-mail Google corporativo (ex: nome@empresa.com)" value="${state.newEmployee.email}" oninput="state.newEmployee.email = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <div class="flex items-center gap-3 bg-slate-950 border border-slate-850 rounded-xl px-4 py-3">
+                  <span class="text-xs text-slate-400 flex-1">Tipo de acesso</span>
+                  <label class="flex items-center gap-2 cursor-pointer">
+                    <span class="text-xs ${state.newEmployee.isAdmin ? 'text-slate-500' : 'text-indigo-400 font-semibold'}">Colaborador</span>
+                    <div onclick="state.newEmployee.isAdmin = !state.newEmployee.isAdmin; render()" class="relative w-10 h-5 rounded-full transition-colors ${state.newEmployee.isAdmin ? 'bg-purple-600' : 'bg-slate-700'} cursor-pointer flex-shrink-0">
+                      <div class="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${state.newEmployee.isAdmin ? 'translate-x-5' : 'translate-x-0'}"></div>
+                    </div>
+                    <span class="text-xs ${state.newEmployee.isAdmin ? 'text-purple-400 font-semibold' : 'text-slate-500'}">Administrador</span>
+                  </label>
+                </div>
+                <p class="text-[10px] text-slate-500 -mt-2 px-1">${state.newEmployee.isAdmin ? '⚡ Acesso total ao sistema (painel, relatórios, gestão de equipe)' : '👤 Acesso restrito à tela de atividades do colaborador'}</p>
+                <div class="flex justify-end space-x-2 pt-2">
+                  <button type="button" onclick="closeAddEmployeeModal()" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Cancelar</button>
+                  <button type="submit" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-lg">Cadastrar</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Editar Colaborador
+      if (state.editingEmployee) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full space-y-4">
+              <h3 class="font-bold text-white text-lg">Editar Colaborador</h3>
+              <form onsubmit="handleUpdateEmployeeSubmit(event)" class="space-y-4">
+                <input type="text" required id="edit-emp-name" value="${state.editingEmployee.name}" oninput="state.editingEmployee.name = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="text" required id="edit-emp-role" value="${state.editingEmployee.role}" oninput="state.editingEmployee.role = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="text" required id="edit-emp-password" placeholder="Senha de Acesso" value="${state.editingEmployee.password || ''}" oninput="state.editingEmployee.password = this.value" autocomplete="new-password" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <input type="email" id="edit-emp-email" placeholder="E-mail Google corporativo" value="${state.editingEmployee.email || ''}" oninput="state.editingEmployee.email = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <div class="flex items-center gap-3 bg-slate-950 border border-slate-850 rounded-xl px-4 py-3">
+                  <span class="text-xs text-slate-400 flex-1">Tipo de acesso</span>
+                  <label class="flex items-center gap-2 cursor-pointer">
+                    <span class="text-xs ${state.editingEmployee.isAdmin ? 'text-slate-500' : 'text-indigo-400 font-semibold'}">Colaborador</span>
+                    <div onclick="state.editingEmployee.isAdmin = !state.editingEmployee.isAdmin; render()" class="relative w-10 h-5 rounded-full transition-colors ${state.editingEmployee.isAdmin ? 'bg-purple-600' : 'bg-slate-700'} cursor-pointer flex-shrink-0">
+                      <div class="absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${state.editingEmployee.isAdmin ? 'translate-x-5' : 'translate-x-0'}"></div>
+                    </div>
+                    <span class="text-xs ${state.editingEmployee.isAdmin ? 'text-purple-400 font-semibold' : 'text-slate-500'}">Administrador</span>
+                  </label>
+                </div>
+                <p class="text-[10px] text-slate-500 -mt-2 px-1">${state.editingEmployee.isAdmin ? '⚡ Acesso total ao sistema (painel, relatórios, gestão de equipe)' : '👤 Acesso restrito à tela de atividades do colaborador'}</p>
+                <div class="flex justify-end space-x-2 pt-2">
+                  <button type="button" onclick="closeEditEmployeeModal()" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Cancelar</button>
+                  <button type="submit" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-lg">Salvar Alterações</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Adicionar Modelo
+      if (state.showAddTemplateModal) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full space-y-4">
+              <h3 class="font-bold text-white text-lg">Novo Modelo</h3>
+              <form onsubmit="handleAddTemplateSubmit(event)" class="space-y-4">
+                <input type="text" required id="new-tpl-title" placeholder="Título do Modelo" value="${state.newTemplate.title}" oninput="state.newTemplate.title = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <textarea required rows="3" id="new-tpl-desc" placeholder="Instruções de execução..." oninput="state.newTemplate.description = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500">${state.newTemplate.description}</textarea>
+                <input type="text" id="new-tpl-est" placeholder="Estimativa Diária (Ex: 01:30)" value="${state.newTemplate.defaultEstTime}" oninput="state.newTemplate.defaultEstTime = this.value" class="w-full bg-slate-950 border border-slate-850 rounded-xl p-3 text-xs text-white focus:outline-none focus:border-indigo-500" />
+                <div class="flex justify-end space-x-2 pt-2">
+                  <button type="button" onclick="closeAddTemplateModal()" class="px-4 py-2 text-xs text-slate-400">Cancelar</button>
+                  <button type="submit" class="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold px-4 py-2 rounded-lg">Salvar Modelo</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Justificativa de Pausa
+      if (state.pausingTask) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full relative">
+              <div class="absolute top-0 left-0 right-0 h-1 bg-amber-500" />
+              <h3 class="font-bold text-white text-lg mb-2">Justificativa de Pausa Requerida</h3>
+              <p class="text-xs text-slate-400 mb-4">A atividade será pausada. Justifique o motivo.</p>
+              <form onsubmit="handleConfirmPauseTaskSubmit(event)" class="space-y-4">
+                <textarea
+                  required
+                  rows="3"
+                  id="pause-justification-input"
+                  oninput="state.pauseJustification = this.value"
+                  placeholder="Ex: Alinhamento rápido com coordenação / Problema operacional técnico..."
+                  class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-100 focus:outline-none"
+                >${state.pauseJustification}</textarea>
+                <div class="flex justify-end space-x-2">
+                  <button type="button" onclick="cancelPausing()" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Cancelar</button>
+                  <button type="submit" class="bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold px-4 py-2 rounded-lg">Confirmar Pausa</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Justificativa de Cancelamento
+      if (state.cancellingTask) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full relative">
+              <div class="absolute top-0 left-0 right-0 h-1 bg-red-500" />
+              <h3 class="font-bold text-white text-lg mb-2">Motivo de Cancelamento</h3>
+              <p class="text-xs text-slate-400 mb-4">Insira o motivo de não execução da tarefa.</p>
+              <form onsubmit="handleConfirmCancelTaskSubmit(event)" class="space-y-4">
+                <textarea
+                  required
+                  rows="3"
+                  id="cancel-reason-input"
+                  oninput="state.cancelReason = this.value"
+                  placeholder="Explique o motivo de não executar a tarefa..."
+                  class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-100 focus:outline-none"
+                >${state.cancelReason}</textarea>
+                <div class="flex justify-end space-x-2">
+                  <button type="button" onclick="cancelCancelling()" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Voltar</button>
+                  <button type="submit" class="bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-4 py-2 rounded-lg">Confirmar Cancelamento</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Aviso de Saída (Logout com Turno Ativo)
+      if (state.showExitWarningModal) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full text-center space-y-4 relative">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-yellow-500" />
+              <div class="mx-auto h-12 w-12 bg-yellow-500/10 rounded-full flex items-center justify-center border border-yellow-500/20">
+                <svg class="w-6 h-6 text-yellow-400 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              </div>
+              <h3 class="font-bold text-white text-lg">Atenção Operacional</h3>
+              <p class="text-xs text-slate-400 leading-relaxed">
+                Ao sair sem encerrar o seu turno operacional, o sistema continuará contabilizando o tempo restante como <strong class="text-yellow-400">Tempo Ocioso</strong>. 
+              </p>
+              <div class="flex justify-center space-x-3 pt-2">
+                <button type="button" onclick="state.showExitWarningModal = false; render();" class="px-4 py-2 bg-slate-950 border border-slate-850 text-slate-300 hover:text-white rounded-xl text-xs font-semibold">
+                  Voltar ao Portal
+                </button>
+                <button type="button" onclick="handleLogout()" class="bg-yellow-600 hover:bg-yellow-500 text-white text-xs font-bold px-5 py-2 rounded-xl transition-all">
+                  Sair Mesmo Assim
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Confirmação de Encerramento de Turno
+      if (state.showEndShiftConfirm) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <div class="bg-slate-900 border border-red-500/30 p-6 rounded-2xl max-w-md w-full relative space-y-5">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-red-600 to-rose-500 rounded-t-2xl"></div>
+
+              <div class="flex items-start gap-4 pt-1">
+                <div class="bg-red-500/10 p-3 rounded-xl shrink-0">
+                  <svg class="w-6 h-6 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                </div>
+                <div>
+                  <h3 class="font-bold text-white text-base">Encerrando Turno Operacional</h3>
+                  <p class="text-xs text-slate-400 mt-1">Você está prestes a encerrar o seu turno de trabalho. Confirme apenas ao final da sua jornada.</p>
+                </div>
+              </div>
+
+              <ul class="space-y-2 text-xs text-slate-300">
+                <li class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-red-400 shrink-0"></span>Finaliza a contabilização do tempo de jornada</li>
+                <li class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-red-400 shrink-0"></span>Encerra o monitoramento de ociosidade</li>
+                <li class="flex items-center gap-2"><span class="h-1.5 w-1.5 rounded-full bg-red-400 shrink-0"></span>Exige justificativa para tarefas ainda pendentes</li>
+              </ul>
+
+              <div class="bg-amber-950/50 border border-amber-500/20 rounded-xl p-3 flex gap-2.5">
+                <svg class="w-4 h-4 text-amber-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <p class="text-xs text-amber-300">Esta ação não pode ser desfeita. Certifique-se de que realmente finalizou sua jornada antes de confirmar.</p>
+              </div>
+
+              <div class="flex justify-end gap-3 pt-1">
+                <button type="button" onclick="state.showEndShiftConfirm = false; render();" class="px-4 py-2 text-xs text-slate-400 hover:text-white transition-colors">
+                  Cancelar
+                </button>
+                <button type="button" onclick="confirmEndShift()" class="bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-5 py-2.5 rounded-xl transition-all">
+                  Confirmar Encerramento
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Encerramento de Turno
+      if (state.showEndShiftModal) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-lg w-full relative space-y-4">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-purple-650" />
+              <h3 class="font-bold text-white text-lg">Justificativa de Pendências Operacionais</h3>
+              <p class="text-xs text-slate-400">
+                Para encerrar o turno, é necessário fornecer justificativas individuais para todas as tarefas de hoje que não foram concluídas:
+              </p>
+
+              <div class="space-y-4 max-h-[300px] overflow-y-auto pr-2">
+                ${Object.keys(state.endShiftJustifications).map(taskId => {
+                  const task = state.tasks.find(t => t.id === taskId);
+                  return `
+                    <div class="space-y-2 border-b border-slate-800 pb-3">
+                      <h4 class="font-bold text-xs text-slate-200">${task?.title}</h4>
+                      <input
+                        type="text"
+                        required
+                        id="end-just-${taskId}"
+                        value="${state.endShiftJustifications[taskId]}"
+                        oninput="state.endShiftJustifications['${taskId}'] = this.value"
+                        placeholder="Ex: Tempo insuficiente / Falha de comunicação..."
+                        class="w-full bg-slate-950 border border-slate-850 rounded-lg p-2.5 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+
+              <div class="flex justify-end space-x-2 pt-2">
+                <button type="button" onclick="state.showEndShiftModal = false; render();" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Voltar</button>
+                <button
+                  type="button"
+                  onclick="handleEndShiftJustifySubmit()"
+                  class="bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold px-5 py-2.5 rounded-xl transition-all"
+                >
+                  Encerrar e Justificar
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Selecionar Tipo de Intervalo
+      if (state.showBreakSelectionModal) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full relative">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-amber-500" />
+              <h3 class="font-bold text-white text-lg mb-2">Registrar Intervalo</h3>
+              <p class="text-xs text-slate-400 mb-4">Escolha o tipo de intervalo de hoje. Sua tela será bloqueada temporariamente e sua ociosidade será pausada.</p>
+              
+              <div class="space-y-3">
+                <button onclick="handleStartBreak('Almoço')" class="w-full bg-slate-950 hover:bg-slate-850 border border-slate-850 p-4 rounded-xl text-left flex items-center justify-between text-slate-200 hover:text-white transition-all">
+                  <div class="flex items-center space-x-3">
+                    <span class="text-xl">🍱</span>
+                    <div>
+                      <h4 class="font-bold text-sm">Almoço</h4>
+                      <p class="text-[10px] text-slate-500">Pausa para refeição principal</p>
+                    </div>
+                  </div>
+                  <svg class="w-4 h-4 text-slate-550" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
+                </button>
+
+                <button onclick="handleStartBreak('1° Café')" class="w-full bg-slate-950 hover:bg-slate-850 border border-slate-850 p-4 rounded-xl text-left flex items-center justify-between text-slate-200 hover:text-white transition-all">
+                  <div class="flex items-center space-x-3">
+                    <span class="text-xl">☕</span>
+                    <div>
+                      <h4 class="font-bold text-sm">1° Café</h4>
+                      <p class="text-[10px] text-slate-500">Pausa rápida matutina ou vespertina</p>
+                    </div>
+                  </div>
+                  <svg class="w-4 h-4 text-slate-550" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
+                </button>
+
+                <button onclick="handleStartBreak('2° Café')" class="w-full bg-slate-950 hover:bg-slate-850 border border-slate-850 p-4 rounded-xl text-left flex items-center justify-between text-slate-200 hover:text-white transition-all">
+                  <div class="flex items-center space-x-3">
+                    <span class="text-xl">☕</span>
+                    <div>
+                      <h4 class="font-bold text-sm">2° Café</h4>
+                      <p class="text-[10px] text-slate-500">Segunda pausa rápida programada</p>
+                    </div>
+                  </div>
+                  <svg class="w-4 h-4 text-slate-550" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" /></svg>
+                </button>
+              </div>
+
+              <div class="flex justify-end pt-4">
+                <button type="button" onclick="state.showBreakSelectionModal = false; render();" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Cancelar</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // Modal: Observação de Conclusão de Tarefa
+      if (state.completingTaskId) {
+        html += `
+          <div class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fadeIn">
+            <div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl max-w-md w-full relative">
+              <div class="absolute top-0 left-0 right-0 h-1.5 bg-emerald-500" />
+              <h3 class="font-bold text-white text-lg mb-2">Concluir Atividade</h3>
+              <p class="text-xs text-slate-400 mb-4">Deseja adicionar alguma observação sobre a execução desta atividade?</p>
+              <form onsubmit="handleConfirmCompleteTaskSubmit(event)" class="space-y-4">
+                <textarea
+                  rows="3"
+                  id="completion-obs-input"
+                  oninput="state.completionObservation = this.value"
+                  placeholder="Ex: Tudo correu conforme planejado / Ajustes finais aplicados (opcional)..."
+                  class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-100 focus:outline-none focus:border-emerald-500"
+                >${state.completionObservation}</textarea>
+                <div class="flex justify-end space-x-2">
+                  <button type="button" onclick="state.completingTaskId = null; render();" class="px-4 py-2 text-xs text-slate-400 hover:text-white">Voltar</button>
+                  <button type="submit" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-lg">Confirmar Conclusão</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      return html;
+    }
+
+    // ==========================================
+    // CAPTURAS DE AÇÕES E EVENTOS (CONTROLLERS)
+    // ==========================================
+    window.handleGoogleLogin = function() {
+      state.loginError = '';
+      render();
+      fbAuth.signInWithPopup(gProvider).catch(function(err) {
+        if (err.code === 'auth/popup-closed-by-user' || err.code === 'auth/cancelled-popup-request') return;
+        if (err.code === 'auth/unauthorized-domain') {
+          state.loginError = 'Domínio não autorizado. Adicione este domínio no Firebase Console → Authentication → Authorized domains.';
+        } else {
+          state.loginError = 'Falha ao autenticar (' + err.code + '). Tente novamente.';
+        }
+        render();
+      });
+    };
+
+    window.handleExitTrigger = function() {
+      const activeShift = getActiveShift();
+      if (state.currentUser && state.currentUser.role === 'employee' && activeShift) {
+        state.showExitWarningModal = true;
+      } else {
+        handleLogout();
+      }
+      render();
+    };
+
+    window.handleLogout = function() {
+      if (state.currentUser) {
+        addNotification(`${state.currentUser.name} encerrou a sessão`, 'info');
+      }
+      var fbUser = fbAuth.currentUser;
+      state.currentUser = null;
+      state.googleAuthedUser = fbUser ? { email: (fbUser.email || '').toLowerCase(), displayName: fbUser.displayName } : null;
+      state.selectedProfileId = null;
+      state.showExitWarningModal = false;
+      state.activeBreak = null;
+      saveState();
+      state.loginError = '';
+      render();
+    };
+
+    window.handleGoogleLogout = function() {
+      state.currentUser = null;
+      state.googleAuthedUser = null;
+      state.selectedProfileId = null;
+      state.showExitWarningModal = false;
+      state.activeBreak = null;
+      state.loginError = '';
+      saveState();
+      fbAuth.signOut();
+      render();
+    };
+
+    window.handleSystemLogin = function(e) {
+      e.preventDefault();
+      var inputUser = ((document.getElementById('sys-username') || {}).value || '').trim().toLowerCase();
+      var inputPwd  = ((document.getElementById('sys-password') || {}).value || '');
+      var emp = state.employees.find(function(x){ return (x.username || '').toLowerCase() === inputUser; });
+      if (!emp) {
+        state.loginError = 'Usuário não encontrado. Verifique e tente novamente.';
+        render();
+        return;
+      }
+      if (String(emp.password) !== String(inputPwd)) {
+        state.loginError = 'Senha incorreta. Tente novamente.';
+        render();
+        return;
+      }
+      // Credenciais corretas: papel definido pelo cadastro, e-mail ou login administrador
+      var isAdmin = setCurrentUserFromEmployee(emp, state.googleAuthedUser ? state.googleAuthedUser.email : '');
+      state.googleAuthedUser = null;
+      state.selectedProfileId = null;
+      state.loginError = '';
+      saveState();
+      triggerToast('Olá, ' + emp.name + '!');
+      addNotification((isAdmin ? 'Administrador ' : 'Colaborador ') + emp.name + ' acessou a plataforma', isAdmin ? 'info' : 'employee');
+      render();
+    };
+
+    window.selectEmployeeProfile = function(empId) {
+      state.selectedProfileId = empId;
+      state.loginError = '';
+      render();
+    };
+
+    window.backToProfilePicker = function() {
+      state.selectedProfileId = null;
+      state.loginError = '';
+      render();
+    };
+
+    window.confirmProfilePassword = function(e) {
+      e.preventDefault();
+      var inputPwd = (document.getElementById('profile-password-input') || {}).value || '';
+      var emp = state.employees.find(function(x){ return x.id === state.selectedProfileId; });
+      if (!emp) return;
+      if (String(emp.password) !== String(inputPwd)) {
+        state.loginError = 'Senha incorreta. Tente novamente.';
+        render();
+        return;
+      }
+      var isAdmin = setCurrentUserFromEmployee(emp, state.googleAuthedUser ? state.googleAuthedUser.email : '');
+      state.googleAuthedUser = null;
+      state.selectedProfileId = null;
+      state.loginError = '';
+      saveState();
+      triggerToast('Olá, ' + emp.name + '!');
+      addNotification((isAdmin ? 'Administrador ' : 'Colaborador ') + emp.name + ' acessou a plataforma', isAdmin ? 'info' : 'employee');
+      render();
+    };
+
+    window.switchTab = function(tabName) {
+      state.activeTab = tabName;
+      saveState();
+      render();
+    };
+
+    window.handleDayChange = function(newDay) {
+      state.systemDay = newDay;
+      saveState();
+      triggerToast(`Visualizando escala de: ${newDay}`);
+      render();
+    };
+
+    // --- CONTROLE DE COLABORADORES ---
+    window.openAddEmployeeModal = function() {
+      state.newEmployee = { name: '', role: '', username: '', password: '', email: '', isAdmin: false };
+      state.showAddEmployeeModal = true;
+      render();
+    };
+
+    window.closeAddEmployeeModal = function() {
+      state.showAddEmployeeModal = false;
+      render();
+    };
+
+    window.handleAddEmployeeSubmit = function(e) {
+      e.preventDefault();
+      const initials = state.newEmployee.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
+      const colors = ['from-pink-500 to-rose-500', 'from-blue-500 to-indigo-500', 'from-amber-500 to-orange-500', 'from-purple-500 to-pink-500'];
+      const randomColor = colors[Math.floor(Math.random() * colors.length)];
+
+      const created = {
+        id: Date.now().toString(),
+        name: state.newEmployee.name,
+        username: state.newEmployee.username.toLowerCase().replace(/\s+/g, '.'),
+        password: String(state.newEmployee.password || ''),
+        role: state.newEmployee.role,
+        email: (state.newEmployee.email || '').toLowerCase().trim(),
+        isAdmin: !!state.newEmployee.isAdmin,
+        createdAt: new Date().toLocaleDateString('pt-BR'),
+        avatarColor: randomColor,
+        avatarChar: initials || 'CL'
+      };
+
+      state.employees.push(created);
+      state.showAddEmployeeModal = false;
+      addNotification(`Novo colaborador cadastrado: ${created.name}`, 'admin');
+      saveState();
+      triggerToast('Colaborador adicionado!');
+      render();
+    };
+
+    window.openEditEmployee = function(empId) {
+      const emp = state.employees.find(e => e.id === empId);
+      if (emp) {
+        state.editingEmployee = { ...emp, isAdmin: hasAdminAccess(emp) };
+        render();
+      }
+    };
+
+    window.closeEditEmployeeModal = function() {
+      state.editingEmployee = null;
+      render();
+    };
+
+    window.handleUpdateEmployeeSubmit = function(e) {
+      e.preventDefault();
+      state.editingEmployee.username = (state.editingEmployee.username || '').toLowerCase().replace(/\s+/g, '.');
+      state.editingEmployee.email = (state.editingEmployee.email || '').toLowerCase().trim();
+      state.editingEmployee.password = String(state.editingEmployee.password || '');
+      state.editingEmployee.isAdmin = !!state.editingEmployee.isAdmin;
+      state.employees = state.employees.map(emp => emp.id === state.editingEmployee.id ? state.editingEmployee : emp);
+      addNotification(`Dados atualizados para: ${state.editingEmployee.name}`, 'admin');
+      state.editingEmployee = null;
+      saveState();
+      triggerToast('Informações atualizadas!');
+      render();
+    };
+
+    window.deleteEmployee = function(empId) {
+      if (confirm('Deseja realmente desvincular este colaborador da plataforma?')) {
+        const emp = state.employees.find(e => e.id === empId);
+        state.employees = state.employees.filter(e => e.id !== empId);
+        addNotification(`Colaborador removido: ${emp?.name}`, 'admin');
+        saveState();
+        triggerToast('Colaborador removido.');
+        render();
+      }
+    };
+
+    // --- CONTROLE DE MODELOS ---
+    window.openAddTemplateModal = function() {
+      state.newTemplate = { title: '', description: '', defaultEstTime: '', priority: 'Média' };
+      state.showAddTemplateModal = true;
+      render();
+    };
+
+    window.closeAddTemplateModal = function() {
+      state.showAddTemplateModal = false;
+      render();
+    };
+
+    window.handleAddTemplateSubmit = function(e) {
+      e.preventDefault();
+      const created = { id: 't-' + Date.now(), ...state.newTemplate };
+      state.templates.push(created);
+      state.showAddTemplateModal = false;
+      addNotification(`Novo modelo criado: "${created.title}"`, 'admin');
+      saveState();
+      triggerToast('Modelo de atividade salvo!');
+      render();
+    };
+
+    window.deleteTemplate = function(tplId) {
+      if (confirm('Deseja remover este modelo?')) {
+        state.templates = state.templates.filter(t => t.id !== tplId);
+        saveState();
+        render();
+      }
+    };
+
+    window.useTemplate = function(tplId) {
+      const t = state.templates.find(tpl => tpl.id === tplId);
+      if (t) {
+        state.assignmentForm = {
+          selectedTemplateId: t.id,
+          title: t.title,
+          description: t.description,
+          weekday: getActualCurrentWeekday(),
+          priority: t.priority,
+          estTime: t.defaultEstTime || '',
+          employeeId: ''
+        };
+        state.activeTab = 'assign';
+        render();
+      }
+    };
+
+    // --- FORMULÁRIO DE ATRIBUIÇÃO ---
+    window.setDayMode = function(mode) {
+      state.daySelectionMode = mode;
+      render();
+    };
+
+    window.toggleSelectedDay = function(day) {
+      if (state.selectedWeekdays.includes(day)) {
+        if (state.selectedWeekdays.length > 1) {
+          state.selectedWeekdays = state.selectedWeekdays.filter(d => d !== day);
+        } else {
+          triggerToast('Selecione ao menos um dia.');
+        }
+      } else {
+        state.selectedWeekdays.push(day);
+      }
+      render();
+    };
+
+    window.loadAssignTemplate = function(tplId) {
+      if (!tplId) {
+        state.assignmentForm = { selectedTemplateId: '', title: '', description: '', weekday: getActualCurrentWeekday(), priority: 'Média', estTime: '', employeeId: '' };
+        render();
+        return;
+      }
+      const t = state.templates.find(tpl => tpl.id === tplId);
+      if (t) {
+        state.assignmentForm.selectedTemplateId = t.id;
+        state.assignmentForm.title = t.title;
+        state.assignmentForm.description = t.description;
+        state.assignmentForm.priority = t.priority;
+        state.assignmentForm.estTime = t.defaultEstTime || '';
+        render();
+      }
+    };
+
+    window.handleAssignTask = function(e) {
+      e.preventDefault();
+      
+      const title = document.getElementById('assign-title').value;
+      const desc = document.getElementById('assign-desc').value;
+      const employeeId = document.getElementById('assign-employee-select').value;
+      const priority = document.getElementById('assign-priority').value;
+      const estTime = document.getElementById('assign-est').value;
+
+      let finalWeekdays = [];
+      if (state.daySelectionMode === 'single') {
+        finalWeekdays = [document.getElementById('single-day-select').value];
+      } else if (state.daySelectionMode === 'all') {
+        finalWeekdays = [...WEEKDAYS];
+      } else {
+        finalWeekdays = [...state.selectedWeekdays];
+      }
+
+      const newTask = {
+        id: 'task-' + Date.now(),
+        title,
+        description: desc,
+        employeeId,
+        weekdays: finalWeekdays,
+        priority,
+        estTime: estTime || 'Sem estimativa',
+        status: 'Pendente',
+        timeLogs: [],
+        activeDuration: 0
+      };
+
+      state.tasks.push(newTask);
+      const op = state.employees.find(emp => emp.id === employeeId);
+      addNotification(`Nova atividade "${title}" atribuída para ${op ? op.name : 'Lista Geral'}`, 'admin');
+      
+      state.assignmentForm = { title: '', description: '', employeeId: '', weekday: getActualCurrentWeekday(), priority: 'Média', estTime: '', selectedTemplateId: '' };
+      saveState();
+      triggerToast('Atividade atribuída!');
+      state.activeTab = 'dashboard';
+      render();
+    };
+
+    // --- PAUSA & CANCELAMENTO DE TAREFAS ---
+    window.handleOpenPauseTaskAction = function(taskId) {
+      const task = state.tasks.find(t => t.id === taskId);
+      if (task) {
+        state.pausingTask = task;
+        state.pauseJustification = '';
+        render();
+      }
+    };
+
+    window.cancelPausing = function() {
+      state.pausingTask = null;
+      render();
+    };
+
+    window.handleConfirmPauseTaskSubmit = function(e) {
+      e.preventDefault();
+      handleConfirmPauseTask();
+    };
+
+    window.handleOpenCancelTaskAction = function(taskId) {
+      const task = state.tasks.find(t => t.id === taskId);
+      if (task) {
+        state.cancellingTask = task;
+        state.cancelReason = '';
+        render();
+      }
+    };
+
+    window.cancelCancelling = function() {
+      state.cancellingTask = null;
+      render();
+    };
+
+    window.handleConfirmCancelTaskSubmit = function(e) {
+      e.preventDefault();
+      handleConfirmCancelTask();
+    };
+
+    window.confirmEndShift = confirmEndShift;
+
+    window.handleEndShiftJustifySubmit = function() {
+      const allFilled = Object.keys(state.endShiftJustifications).every(k => state.endShiftJustifications[k].trim() !== '');
+      if (!allFilled) {
+        triggerToast('Justifique todas as tarefas pendentes de forma individual.');
+        return;
+      }
+      executeEndShift(state.endShiftJustifications);
+    };
+
+    // --- MODAL DE OBSERVAÇÃO AO CONCLUIR ATIVIDADE ---
+    window.handleTriggerCompleteTask = function(taskId) {
+      state.completingTaskId = taskId;
+      state.completionObservation = '';
+      render();
+    };
+
+    window.handleConfirmCompleteTaskSubmit = function(e) {
+      e.preventDefault();
+      const taskId = state.completingTaskId;
+      const obs = state.completionObservation || '';
+      state.completingTaskId = null;
+      state.completionObservation = '';
+      handleCompleteTask(taskId, obs);
+    };
+
+    // --- CRIAÇÃO DE ATIVIDADE EXTRA (APONTAMENTO) ---
+    function handleCreateExtraTaskAction(e) {
+      e.preventDefault();
+      if (!isCurrentDayActive()) {
+        triggerToast('Não é permitido criar atividades em outros dias.');
+        return;
+      }
+
+      const descInput = document.getElementById('extra-task-input');
+      const desc = descInput ? descInput.value.trim() : '';
+      if (!desc) {
+        triggerToast('Preencha a descrição da atividade extra.');
+        return;
+      }
+
+      const newExtra = {
+        id: 'extra-' + Date.now(),
+        title: desc,
+        description: desc,
+        employeeId: state.currentUser.id,
+        weekdays: [state.systemDay],
+        priority: 'Média',
+        estTime: '01:00',
+        status: 'Pendente',
+        timeLogs: [],
+        activeDuration: 0,
+        isExtra: true
+      };
+
+      state.tasks.push(newExtra);
+      state.extraTaskDescription = '';
+      addNotification(`${state.currentUser.name} criou e apontou uma atividade extra: "${desc}"`, 'task');
+      saveState();
+      triggerToast('Atividade extra criada e listada na sua escala!');
+      render();
+    }
+
+    window.handleCreateExtraTask = handleCreateExtraTaskAction;
+
+    window.handleReportEmployeeChange = function(val) {
+      state.reportEmployeeId = val;
+      render();
+    };
+
+    window.downloadExcelReport = function(empId) {
+      const emp = state.employees.find(e => e.id === empId);
+      if (!emp) return;
+
+      const todayStr = new Date().toLocaleDateString('pt-BR');
+
+      // Calcula pausa total por tarefa
+      function getTaskPauseDuration(task) {
+        let paused = 0;
+        (task.timeLogs || []).forEach((log, idx) => {
+          if (log.type === 'pause') {
+            const nextLog = task.timeLogs[idx + 1];
+            const pauseEnd = nextLog ? nextLog.timestamp : Date.now();
+            paused += (pauseEnd - log.timestamp);
+          }
+        });
+        return paused;
+      }
+
+      // Filtra tarefas do funcionário no dia selecionado
+      const empTasks = state.tasks.filter(t =>
+        t.employeeId === empId &&
+        (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay)
+      );
+
+      const empShift = state.shifts.find(s => s.employeeId === empId && s.date === todayStr);
+      const shiftStart = empShift ? new Date(empShift.startedAt).toLocaleTimeString('pt-BR') : '-';
+      const shiftEnd   = empShift && empShift.endedAt ? new Date(empShift.endedAt).toLocaleTimeString('pt-BR') : '-';
+      const stats = getEmployeeShiftDurations(empId);
+
+      // Monta linhas CSV
+      const rows = [];
+
+      // Cabeçalho
+      rows.push(['Data', 'Hora Início', 'Hora Fim', 'Funcionário', 'Cargo', 'Atividade', 'Status', 'Tempo de Atividade', 'Tempo de Pausa Total']);
+
+      // Linha do turno
+      rows.push([
+        todayStr,
+        shiftStart,
+        shiftEnd,
+        emp.name,
+        emp.role,
+        'TURNO OPERACIONAL',
+        empShift ? (empShift.endedAt ? 'Encerrado' : 'Em Andamento') : 'Sem Turno',
+        formatDurationHMS(stats.totalShift),
+        formatDurationHMS(stats.idle)
+      ]);
+
+      // Linha por tarefa — captura durações uma única vez para garantir consistência com o resumo
+      let totalWorked = 0;
+      let totalPaused = 0;
+      empTasks.forEach(task => {
+        const startLog = (task.timeLogs || []).find(l => l.type === 'start');
+        const endLog   = [...(task.timeLogs || [])].reverse().find(l => ['complete','cancel'].includes(l.type));
+        const horaInicio = startLog ? new Date(startLog.timestamp).toLocaleTimeString('pt-BR') : '-';
+        const horaFim    = endLog   ? new Date(endLog.timestamp).toLocaleTimeString('pt-BR')   : '-';
+        const taskDuration = Math.floor(getTaskCurrentDuration(task) / 1000) * 1000;
+        const taskPause    = Math.floor(getTaskPauseDuration(task) / 1000) * 1000;
+        totalWorked += taskDuration;
+        totalPaused += taskPause;
+        rows.push([
+          todayStr,
+          horaInicio,
+          horaFim,
+          emp.name,
+          emp.role,
+          task.title,
+          task.status,
+          formatDurationHMS(taskDuration),
+          formatDurationHMS(taskPause)
+        ]);
+      });
+
+      // Linha de resumo — usa os mesmos valores somados das linhas individuais
+      rows.push([]);
+      rows.push(['RESUMO', '', '', emp.name, '', '', '', '', '']);
+      rows.push(['Tempo Total de Turno', formatDurationHMS(stats.totalShift), '', '', '', '', '', '', '']);
+      rows.push(['Produção Ativa',       formatDurationHMS(totalWorked),      '', '', '', '', '', '', '']);
+      rows.push(['Pausas & Intervalos',  formatDurationHMS(stats.paused + stats.breaks), '', '', '', '', '', '', '']);
+      rows.push(['Ociosidade Real',      formatDurationHMS(stats.idle),       '', '', '', '', '', '', '']);
+
+      // Serializa CSV com separador ponto-e-vírgula (padrão Excel pt-BR)
+      const csv = rows.map(row =>
+        row.map(cell => {
+          const val = String(cell ?? '');
+          return val.includes(';') || val.includes('"') || val.includes('\n')
+            ? '"' + val.replace(/"/g, '""') + '"'
+            : val;
+        }).join(';')
+      ).join('\r\n');
+
+      // UTF-8 BOM para Excel reconhecer acentuação
+      const bom = '\uFEFF';
+      const blob = new Blob([bom + csv], { type: 'text/csv;charset=utf-8;' });
+      const url  = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `relatorio_${emp.name.replace(/\s+/g, '_')}_${todayStr.replace(/\//g, '-')}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      triggerToast('Relatório exportado com sucesso!');
+    };
+
+    // --- REINICIAR DADOS OPERACIONAIS ---
+    window.resetToDefaults = function() {
+      if (confirm('Atenção: Isso removerá os registros inseridos e restaurará os colaboradores e tarefas padrão. Continuar?')) {
+        localStorage.clear();
+        state.employees = DEFAULT_EMPLOYEES;
+        state.templates = DEFAULT_TEMPLATES;
+        state.tasks = DEFAULT_TASKS;
+        state.shifts = [];
+        state.breaks = [];
+        state.activeBreak = null;
+        state.notifications = DEFAULT_NOTIFICATIONS;
+        state.systemDay = getActualCurrentWeekday();
+        saveState();
+        triggerToast('Banco de dados operacional restaurado com sucesso!');
+        render();
+      }
+    };
+
+    // Firebase verifica sessão antes de renderizar definitivamente
+    fbAuth.onAuthStateChanged(function(fbUser) {
+      if (!fbUser) {
+        // Sem sessão Google: limpa tudo
+        state.authLoading = false;
+        state.currentUser = null;
+        state.googleAuthedUser = null;
+        localStorage.removeItem('op_current_user');
+        render();
+        return;
+      }
+      var email = (fbUser.email || '').toLowerCase();
+      // Verificar restrição de domínio
+      if (ALLOWED_DOMAIN && ALLOWED_DOMAIN.length > 1 && !email.endsWith(ALLOWED_DOMAIN.toLowerCase())) {
+        fbAuth.signOut();
+        state.authLoading = false;
+        state.loginError = 'Acesso restrito ao domínio corporativo. Use seu e-mail institucional.';
+        state.currentUser = null;
+        render();
+        return;
+      }
+      // Se já existe sessão de sistema salva, atualiza o role com base no cadastro atual e mantém
+      if (state.currentUser) {
+        var currentUsername = normalizeAccessKey(state.currentUser.username);
+        var currentEmail = normalizeAccessKey(state.currentUser.email || email);
+        var cachedEmp = state.employees.find(function(x){
+          return x.id === state.currentUser.id ||
+            (currentUsername && normalizeAccessKey(x.username) === currentUsername) ||
+            (currentEmail && normalizeAccessKey(x.email) === currentEmail);
+        });
+        if (cachedEmp) {
+          // Atualiza role para refletir alterações feitas no cadastro após o login
+          var updatedIsAdmin = hasAdminAccess(cachedEmp);
+          state.currentUser.role = updatedIsAdmin ? 'admin' : 'employee';
+          state.currentUser.id   = updatedIsAdmin ? 'admin' : cachedEmp.id;
+          state.currentUser.username = cachedEmp.username;
+          if (updatedIsAdmin && state.activeTab === 'myTasks') {
+            state.activeTab = 'dashboard';
+          } else if (!updatedIsAdmin) {
+            state.activeTab = 'myTasks';
+          }
+          saveState();
+        } else {
+          state.currentUser = null;
+          state.googleAuthedUser = { email: email, displayName: fbUser.displayName };
+          state.selectedProfileId = null;
+          state.loginError = '';
+          saveState();
+        }
+        state.authLoading = false;
+        render();
+        return;
+      }
+      // Domínio verificado mas sem sessão de sistema — pede login com usuário/senha
+      state.googleAuthedUser = { email: email, displayName: fbUser.displayName };
+      state.selectedProfileId = null;
+      state.loginError = '';
+      state.authLoading = false;
+      render();
+    });
+
+    render(); // render inicial (tela de carregamento) enquanto Firebase resolve a sessão
+  </script>
+</body>
+</html>
