@@ -313,14 +313,27 @@
       localStorage.setItem('op_activeTab', state.activeTab);
     }
 
-    function persistCloudStateNow() {
-      if (!cloudReady || cloudHydrating || !fbAuth.currentUser) return Promise.resolve();
-      return fbDb.collection(CLOUD_STATE_COLLECTION).doc(CLOUD_STATE_DOC_ID)
-        .set(getCloudStatePayload(), { merge: true })
-        .catch(function(err) {
-          console.error('Falha ao salvar dados no Firebase:', err);
-          state.lastCloudError = err.message || String(err);
-        });
+    async function persistCloudStateNow() {
+      if (cloudHydrating) return true;
+      if (!fbAuth.currentUser) {
+        state.lastCloudError = 'Google nao autenticado. Entre novamente com a conta corporativa.';
+        return false;
+      }
+      if (!cloudReady) {
+        state.lastCloudError = 'Firebase ainda nao carregou os dados. Recarregue a pagina e tente novamente.';
+        return false;
+      }
+
+      try {
+        await fbDb.collection(CLOUD_STATE_COLLECTION).doc(CLOUD_STATE_DOC_ID)
+          .set(getCloudStatePayload(), { merge: true });
+        state.lastCloudError = '';
+        return true;
+      } catch (err) {
+        console.error('Falha ao salvar dados no Firebase:', err);
+        state.lastCloudError = err.message || String(err);
+        return false;
+      }
     }
 
     function queueCloudStateSave() {
@@ -335,6 +348,12 @@
     function saveState() {
       saveLocalState();
       queueCloudStateSave();
+    }
+
+    async function saveStateAndWait() {
+      saveLocalState();
+      clearTimeout(cloudSaveTimer);
+      return await persistCloudStateNow();
     }
 
     function applyCloudState(data) {
@@ -2642,7 +2661,7 @@
       render();
     };
 
-    window.handleAddEmployeeSubmit = function(e) {
+    window.handleAddEmployeeSubmit = async function(e) {
       e.preventDefault();
       const initials = state.newEmployee.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
       const colors = ['from-pink-500 to-rose-500', 'from-blue-500 to-indigo-500', 'from-amber-500 to-orange-500', 'from-purple-500 to-pink-500'];
@@ -2664,8 +2683,8 @@
       state.employees.push(created);
       state.showAddEmployeeModal = false;
       addNotification(`Novo colaborador cadastrado: ${created.name}`, 'admin');
-      saveState();
-      triggerToast('Colaborador adicionado!');
+      const saved = await saveStateAndWait();
+      triggerToast(saved ? 'Colaborador adicionado e salvo no Firebase!' : 'Colaborador adicionado localmente, mas nao salvou no Firebase.');
       render();
     };
 
@@ -2682,7 +2701,7 @@
       render();
     };
 
-    window.handleUpdateEmployeeSubmit = function(e) {
+    window.handleUpdateEmployeeSubmit = async function(e) {
       e.preventDefault();
       state.editingEmployee.username = (state.editingEmployee.username || '').toLowerCase().replace(/\s+/g, '.');
       state.editingEmployee.email = (state.editingEmployee.email || '').toLowerCase().trim();
@@ -2691,18 +2710,18 @@
       state.employees = state.employees.map(emp => emp.id === state.editingEmployee.id ? state.editingEmployee : emp);
       addNotification(`Dados atualizados para: ${state.editingEmployee.name}`, 'admin');
       state.editingEmployee = null;
-      saveState();
-      triggerToast('Informações atualizadas!');
+      const saved = await saveStateAndWait();
+      triggerToast(saved ? 'Informacoes atualizadas e salvas no Firebase!' : 'Alteracao feita localmente, mas nao salvou no Firebase.');
       render();
     };
 
-    window.deleteEmployee = function(empId) {
+    window.deleteEmployee = async function(empId) {
       if (confirm('Deseja realmente desvincular este colaborador da plataforma?')) {
         const emp = state.employees.find(e => e.id === empId);
         state.employees = state.employees.filter(e => e.id !== empId);
         addNotification(`Colaborador removido: ${emp?.name}`, 'admin');
-        saveState();
-        triggerToast('Colaborador removido.');
+        const saved = await saveStateAndWait();
+        triggerToast(saved ? 'Colaborador removido e salvo no Firebase.' : 'Colaborador removido localmente, mas nao salvou no Firebase.');
         render();
       }
     };
