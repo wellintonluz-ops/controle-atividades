@@ -258,6 +258,7 @@
       completionObservation: '',
       endShiftJustifications: {},
       reportEmployeeId: 'all',
+      expandedEmployeeTaskDetailsId: localStorage.getItem('op_expanded_employee_task_details') || '',
       daySelectionMode: 'single',
       selectedWeekdays: [getActualCurrentWeekday()],
       extraTaskDescription: '',
@@ -311,6 +312,7 @@
       localStorage.setItem('op_current_user', JSON.stringify(state.currentUser));
       localStorage.setItem('op_systemDay', state.systemDay);
       localStorage.setItem('op_activeTab', state.activeTab);
+      localStorage.setItem('op_expanded_employee_task_details', state.expandedEmployeeTaskDetailsId || '');
     }
 
     async function persistCloudStateNow() {
@@ -1497,6 +1499,13 @@
                   const runningTask = state.tasks.find(t => t.employeeId === emp.id && t.status === 'Em Andamento');
                   const pausedTask = state.tasks.find(t => t.employeeId === emp.id && t.status === 'Pausada');
                   const activeBreak = state.activeBreak && state.currentUser && state.currentUser.id === emp.id;
+                  const empDayTasks = state.tasks.filter(t =>
+                    t.employeeId === emp.id &&
+                    (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay)
+                  );
+                  const pendingTasks = empDayTasks.filter(t => !['Concluída', 'Cancelada'].includes(t.status));
+                  const completedTasks = empDayTasks.filter(t => t.status === 'Concluída');
+                  const detailsOpen = state.expandedEmployeeTaskDetailsId === emp.id;
                   
                   let statusText = "Desconectado";
                   let statusColor = "border-slate-800 bg-slate-950/40 opacity-70";
@@ -1589,6 +1598,63 @@
                           <span id="stats-idle-${emp.id}" class="font-mono font-bold text-yellow-500">${formatDurationHMS(stats.idle)}</span>
                         </div>
                       </div>
+
+                      <div class="mt-3 flex justify-end">
+                        <button
+                          onclick="toggleEmployeeTaskDetails('${emp.id}')"
+                          class="h-8 w-8 rounded-lg border border-slate-700/80 bg-slate-950/80 text-slate-300 hover:text-white hover:border-indigo-400 hover:bg-indigo-600/20 transition-all flex items-center justify-center"
+                          title="${detailsOpen ? 'Ocultar atividades' : 'Ver atividades'}"
+                          aria-label="${detailsOpen ? 'Ocultar atividades de ' + emp.name : 'Ver atividades de ' + emp.name}"
+                        >
+                          <svg class="w-4 h-4 transition-transform ${detailsOpen ? 'rotate-180' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                          </svg>
+                        </button>
+                      </div>
+
+                      ${detailsOpen ? `
+                        <div class="mt-4 pt-4 border-t border-slate-800/80 space-y-4">
+                          <div>
+                            <div class="flex items-center justify-between mb-2">
+                              <h5 class="text-[10px] uppercase tracking-widest font-bold text-amber-300">Pendentes</h5>
+                              <span class="text-[10px] text-slate-500">${pendingTasks.length}</span>
+                            </div>
+                            <div class="space-y-1.5">
+                              ${pendingTasks.length ? pendingTasks.map(task => `
+                                <div class="bg-slate-950/70 border border-slate-850 rounded-lg px-3 py-2">
+                                  <div class="flex items-center justify-between gap-2">
+                                    <span class="text-xs text-slate-200 font-semibold truncate" title="${task.title}">${task.title}</span>
+                                    <span class="text-[9px] text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-full shrink-0">${task.status}</span>
+                                  </div>
+                                  ${task.estTime ? `<p class="text-[10px] text-slate-500 mt-1">Estimado: ${task.estTime}</p>` : ''}
+                                </div>
+                              `).join('') : `
+                                <p class="text-[11px] text-slate-500 italic">Nenhuma atividade pendente.</p>
+                              `}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div class="flex items-center justify-between mb-2">
+                              <h5 class="text-[10px] uppercase tracking-widest font-bold text-emerald-300">Concluídas</h5>
+                              <span class="text-[10px] text-slate-500">${completedTasks.length}</span>
+                            </div>
+                            <div class="space-y-1.5">
+                              ${completedTasks.length ? completedTasks.map(task => `
+                                <div class="bg-emerald-950/10 border border-emerald-500/15 rounded-lg px-3 py-2">
+                                  <div class="flex items-center justify-between gap-2">
+                                    <span class="text-xs text-slate-200 font-semibold truncate" title="${task.title}">${task.title}</span>
+                                    <span class="text-[9px] text-emerald-300 bg-emerald-500/10 px-2 py-0.5 rounded-full shrink-0">Concluída</span>
+                                  </div>
+                                  <p class="text-[10px] text-slate-500 mt-1">Tempo: ${formatDurationHMS(getTaskCurrentDuration(task))}</p>
+                                </div>
+                              `).join('') : `
+                                <p class="text-[11px] text-slate-500 italic">Nenhuma atividade concluída.</p>
+                              `}
+                            </div>
+                          </div>
+                        </div>
+                      ` : ''}
                     </div>
                   `;
                 }).join('')}
@@ -1746,7 +1812,7 @@
                   <div class="border-t border-slate-850 pt-4 flex items-center justify-between">
                     <span class="text-xs text-slate-400">Estimativa: <strong class="text-indigo-400 font-medium">${tpl.defaultEstTime || 'Variável'}</strong></span>
                     <div class="flex space-x-2">
-                      <button onclick="useTemplate('${tpl.id}')" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold">Instanciar</button>
+                      <button onclick="useTemplate('${tpl.id}')" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold">Atribuir</button>
                       <button onclick="deleteTemplate('${tpl.id}')" class="p-1.5 bg-red-950/20 text-red-400 rounded-lg">Excluir</button>
                     </div>
                   </div>
@@ -2959,6 +3025,12 @@
 
     window.handleReportEmployeeChange = function(val) {
       state.reportEmployeeId = val;
+      render();
+    };
+
+    window.toggleEmployeeTaskDetails = function(empId) {
+      state.expandedEmployeeTaskDetailsId = state.expandedEmployeeTaskDetailsId === empId ? '' : empId;
+      saveLocalState();
       render();
     };
 
