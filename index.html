@@ -84,6 +84,7 @@
   <!-- Firebase Auth SDK (compat, pinned) -->
   <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
   <!-- Políticas de segurança adicionais (reforçadas pelo firebase.json em produção) -->
   <meta http-equiv="X-Content-Type-Options" content="nosniff">
   <meta http-equiv="Referrer-Policy" content="strict-origin-when-cross-origin">
@@ -163,7 +164,23 @@
 
     firebase.initializeApp(FIREBASE_CONFIG);
     var fbAuth    = firebase.auth();
+    var fbDb      = firebase.firestore();
     var gProvider = new firebase.auth.GoogleAuthProvider();
+    const CLOUD_STATE_COLLECTION = 'portal_operacional';
+    const CLOUD_STATE_DOC_ID = 'estado_global';
+    let cloudReady = false;
+    let cloudHydrating = false;
+    let cloudSaveTimer = null;
+    let cloudLoadedForUid = null;
+
+    try {
+      fbDb.enablePersistence({ synchronizeTabs: true }).catch(function(err) {
+        console.warn('Persistencia offline do Firestore indisponivel:', err.code || err.message);
+      });
+    } catch (err) {
+      console.warn('Persistencia offline do Firestore indisponivel:', err.message);
+    }
+
     if (ALLOWED_DOMAIN && ALLOWED_DOMAIN.length > 1) {
       gProvider.setCustomParameters({ hd: ALLOWED_DOMAIN.replace('@', '') });
     }
@@ -268,8 +285,22 @@
       return state.systemDay === getActualCurrentWeekday();
     }
 
-    // Salvar Estados
-    function saveState() {
+    function getCloudStatePayload() {
+      return {
+        employees: state.employees,
+        templates: state.templates,
+        tasks: state.tasks,
+        shifts: state.shifts,
+        breaks: state.breaks,
+        activeBreak: state.activeBreak,
+        notifications: state.notifications,
+        systemDay: state.systemDay,
+        updatedAt: Date.now(),
+        updatedBy: fbAuth.currentUser ? (fbAuth.currentUser.email || '') : ''
+      };
+    }
+
+    function saveLocalState() {
       localStorage.setItem('op_employees', JSON.stringify(state.employees));
       localStorage.setItem('op_templates', JSON.stringify(state.templates));
       localStorage.setItem('op_tasks', JSON.stringify(state.tasks));
@@ -282,7 +313,74 @@
       localStorage.setItem('op_activeTab', state.activeTab);
     }
 
-    function ensureRequiredEmployees() {
+    function persistCloudStateNow() {
+      if (!cloudReady || cloudHydrating || !fbAuth.currentUser) return Promise.resolve();
+      return fbDb.collection(CLOUD_STATE_COLLECTION).doc(CLOUD_STATE_DOC_ID)
+        .set(getCloudStatePayload(), { merge: true })
+        .catch(function(err) {
+          console.error('Falha ao salvar dados no Firebase:', err);
+          state.lastCloudError = err.message || String(err);
+        });
+    }
+
+    function queueCloudStateSave() {
+      if (!cloudReady || cloudHydrating || !fbAuth.currentUser) return;
+      clearTimeout(cloudSaveTimer);
+      cloudSaveTimer = setTimeout(function() {
+        persistCloudStateNow();
+      }, 350);
+    }
+
+    // Salvar Estados
+    function saveState() {
+      saveLocalState();
+      queueCloudStateSave();
+    }
+
+    function applyCloudState(data) {
+      if (!data) return;
+      cloudHydrating = true;
+      if (Array.isArray(data.employees)) state.employees = data.employees;
+      if (Array.isArray(data.templates)) state.templates = data.templates;
+      if (Array.isArray(data.tasks)) state.tasks = data.tasks;
+      if (Array.isArray(data.shifts)) state.shifts = data.shifts;
+      if (Array.isArray(data.breaks)) state.breaks = data.breaks;
+      if (Array.isArray(data.notifications)) state.notifications = data.notifications;
+      if (Object.prototype.hasOwnProperty.call(data, 'activeBreak')) state.activeBreak = data.activeBreak || null;
+      if (data.systemDay) state.systemDay = data.systemDay;
+      saveLocalState();
+      cloudHydrating = false;
+    }
+
+    async function loadCloudStateForUser(fbUser) {
+      if (!fbUser || !fbDb) return;
+      if (cloudLoadedForUid === fbUser.uid && cloudReady) return;
+      cloudHydrating = true;
+      try {
+        const ref = fbDb.collection(CLOUD_STATE_COLLECTION).doc(CLOUD_STATE_DOC_ID);
+        const snap = await ref.get();
+        if (snap.exists) {
+          applyCloudState(snap.data());
+        }
+        cloudHydrating = false;
+        cloudReady = true;
+        cloudLoadedForUid = fbUser.uid;
+        const requiredChanged = ensureRequiredEmployees({ skipSave: true });
+        saveLocalState();
+        if (!snap.exists || requiredChanged) {
+          await persistCloudStateNow();
+        }
+        state.lastCloudError = '';
+      } catch (err) {
+        console.error('Falha ao carregar dados do Firebase:', err);
+        cloudReady = false;
+        state.lastCloudError = err.message || String(err);
+      } finally {
+        cloudHydrating = false;
+      }
+    }
+
+    function ensureRequiredEmployees(options = {}) {
       var changed = false;
       REQUIRED_EMPLOYEES.forEach(function(requiredEmp) {
         var requiredUsername = normalizeAccessKey(requiredEmp.username);
@@ -319,7 +417,8 @@
         });
       });
 
-      if (changed) saveState();
+      if (changed && !options.skipSave) saveState();
+      return changed;
     }
 
     ensureRequiredEmployees();
@@ -2969,9 +3068,11 @@
     };
 
     // Firebase verifica sessão antes de renderizar definitivamente
-    fbAuth.onAuthStateChanged(function(fbUser) {
+    fbAuth.onAuthStateChanged(async function(fbUser) {
       if (!fbUser) {
         // Sem sessão Google: limpa tudo
+        cloudReady = false;
+        cloudLoadedForUid = null;
         state.authLoading = false;
         state.currentUser = null;
         state.googleAuthedUser = null;
@@ -2989,6 +3090,7 @@
         render();
         return;
       }
+      await loadCloudStateForUser(fbUser);
       // Se já existe sessão de sistema salva, atualiza o role com base no cadastro atual e mantém
       if (state.currentUser) {
         var currentUsername = normalizeAccessKey(state.currentUser.username);
