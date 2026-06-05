@@ -3005,6 +3005,9 @@
         description: desc,
         employeeId: state.currentUser.id,
         weekdays: [state.systemDay],
+        date: new Date().toLocaleDateString('pt-BR'),
+        createdAt: Date.now(),
+        createdDate: new Date().toLocaleDateString('pt-BR'),
         priority: 'Média',
         estTime: '01:00',
         status: 'Pendente',
@@ -3053,16 +3056,59 @@
         return paused;
       }
 
+      function formatReportDateFromTimestamp(timestamp) {
+        return timestamp ? new Date(timestamp).toLocaleDateString('pt-BR') : '';
+      }
+
+      function getTaskReportDate(task, fallbackDate) {
+        if (task.date) return task.date;
+        if (task.createdDate) return task.createdDate;
+
+        const logs = task.timeLogs || [];
+        const startLog = logs.find(log => ['start', 'resume'].includes(log.type));
+        const finishLog = [...logs].reverse().find(log => ['complete', 'cancel', 'pause'].includes(log.type));
+        const anyLog = logs[0];
+
+        return formatReportDateFromTimestamp(startLog && startLog.timestamp) ||
+          formatReportDateFromTimestamp(finishLog && finishLog.timestamp) ||
+          formatReportDateFromTimestamp(anyLog && anyLog.timestamp) ||
+          formatReportDateFromTimestamp(task.createdAt) ||
+          fallbackDate;
+      }
+
+      function getTaskStartTimestamp(task) {
+        const logs = task.timeLogs || [];
+        const startLog = logs.find(log => ['start', 'resume'].includes(log.type));
+        return (startLog && startLog.timestamp) || task.createdAt || 0;
+      }
+
+      function getTaskEndTimestamp(task) {
+        const logs = task.timeLogs || [];
+        const endLog = [...logs].reverse().find(log => ['complete', 'cancel', 'pause'].includes(log.type));
+        return (endLog && endLog.timestamp) || getTaskStartTimestamp(task);
+      }
+
+      function taskBelongsToReportDay(task) {
+        const weekdayMatch = task.weekdays ? task.weekdays.includes(state.systemDay) : task.weekday === state.systemDay;
+        const taskDate = task.date || task.createdDate || '';
+        const explicitDateMatch = taskDate === todayStr;
+        const logDateMatch = (task.timeLogs || []).some(log => new Date(log.timestamp).toLocaleDateString('pt-BR') === todayStr);
+
+        // Atividades extras antigas nao tinham data salva; mantemos no relatorio do colaborador.
+        return weekdayMatch || explicitDateMatch || logDateMatch || (task.isExtra && !taskDate);
+      }
+
       // Filtra tarefas do funcionário no dia selecionado
       const empTasks = state.tasks.filter(t =>
         t.employeeId === empId &&
-        (t.weekdays ? t.weekdays.includes(state.systemDay) : t.weekday === state.systemDay)
+        taskBelongsToReportDay(t)
       );
 
       const empShift = state.shifts.find(s => s.employeeId === empId && s.date === todayStr);
       const shiftStart = empShift ? new Date(empShift.startedAt).toLocaleTimeString('pt-BR') : '-';
       const shiftEnd   = empShift && empShift.endedAt ? new Date(empShift.endedAt).toLocaleTimeString('pt-BR') : '-';
       const stats = getEmployeeShiftDurations(empId);
+      const reportDate = empShift ? empShift.date : (empTasks[0] ? getTaskReportDate(empTasks[0], todayStr) : todayStr);
 
       // Monta linhas CSV
       const rows = [];
@@ -3072,7 +3118,7 @@
 
       // Linha do turno
       rows.push([
-        todayStr,
+        reportDate,
         shiftStart,
         shiftEnd,
         emp.name,
@@ -3086,27 +3132,40 @@
       // Linha por tarefa — captura durações uma única vez para garantir consistência com o resumo
       let totalWorked = 0;
       let totalPaused = 0;
-      empTasks.forEach(task => {
+      const taskRows = empTasks.map(task => {
         const startLog = (task.timeLogs || []).find(l => l.type === 'start');
         const endLog   = [...(task.timeLogs || [])].reverse().find(l => ['complete','cancel'].includes(l.type));
         const horaInicio = startLog ? new Date(startLog.timestamp).toLocaleTimeString('pt-BR') : '-';
         const horaFim    = endLog   ? new Date(endLog.timestamp).toLocaleTimeString('pt-BR')   : '-';
+        const taskReportDate = getTaskReportDate(task, reportDate);
+        const startTimestamp = getTaskStartTimestamp(task);
+        const endTimestamp = getTaskEndTimestamp(task);
         const taskDuration = Math.floor(getTaskCurrentDuration(task) / 1000) * 1000;
         const taskPause    = Math.floor(getTaskPauseDuration(task) / 1000) * 1000;
         totalWorked += taskDuration;
         totalPaused += taskPause;
-        rows.push([
-          todayStr,
-          horaInicio,
-          horaFim,
-          emp.name,
-          emp.role,
-          task.title,
-          task.status,
-          formatDurationHMS(taskDuration),
-          formatDurationHMS(taskPause)
-        ]);
+
+        return {
+          startTimestamp,
+          endTimestamp,
+          row: [
+            taskReportDate,
+            horaInicio,
+            horaFim,
+            emp.name,
+            emp.role,
+            task.isExtra ? `[Extra] ${task.title}` : task.title,
+            task.status,
+            formatDurationHMS(taskDuration),
+            formatDurationHMS(taskPause)
+          ]
+        };
+      }).sort((a, b) => {
+        if (a.startTimestamp !== b.startTimestamp) return a.startTimestamp - b.startTimestamp;
+        return a.endTimestamp - b.endTimestamp;
       });
+
+      taskRows.forEach(item => rows.push(item.row));
 
       // Linha de resumo — usa os mesmos valores somados das linhas individuais
       rows.push([]);
@@ -3132,7 +3191,7 @@
       const url  = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `relatorio_${emp.name.replace(/\s+/g, '_')}_${todayStr.replace(/\//g, '-')}.csv`;
+      link.download = `relatorio_${emp.name.replace(/\s+/g, '_')}_${reportDate.replace(/\//g, '-')}.csv`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
